@@ -30,6 +30,7 @@ class GlobalAttributeSpanProcessor(private val globalAttributes: Attributes) : S
     override fun onStart(parentContext: Context, span: ReadWriteSpan) {
         if (globalAttributes.isEmpty) return
 
+        // Installation keeps AppStart's session attributes, even when globals change.
         val inheritsInstallationSession = installationParentAttributes(parentContext, span) != null
         globalAttributes.forEach { key, value ->
             if (key.key.startsWith(INTERNAL_ATTRIBUTE_PREFIX) ||

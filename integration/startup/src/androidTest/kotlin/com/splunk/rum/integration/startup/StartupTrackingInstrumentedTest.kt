@@ -55,15 +55,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Instrumented tests for startup tracking.
+ * Verifies startup spans through the real startup module and OpenTelemetry exporter.
  *
- * Startup callbacks are seeded directly because AndroidJUnitRunner starts the target process in the
- * background, which causes its first test activity to be classified as a warm start. This mirrors
- * the direct detector seeding in NavigationTrackingInstrumentedTest while exercising the real
- * startup listener, deferred cache, module installation, OpenTelemetry SDK, and span exporter.
- *
- * Each fixture resets the startup module's process state so the scenarios do not depend on test
- * order. Session changes are driven directly without waiting for production session timeouts.
+ * Trigger startup callbacks directly because the test runner's background launch makes the first
+ * Activity a warm start. Control session changes and reset shared state to keep tests independent.
  */
 @RunWith(AndroidJUnit4::class)
 class StartupTrackingInstrumentedTest {
@@ -247,7 +242,7 @@ class StartupTrackingInstrumentedTest {
         assertEquals(SESSION_A, warmStart.attributes.get(PREVIOUS_SESSION_ID_KEY))
         assertTrue("Installation from session A must not be attached to session B", installSpans().isEmpty())
 
-        // Even a later event that would qualify must not retry the discarded diagnostic.
+        // Later AppStart events must not retry a discarded installation diagnostic.
         sessionManager.changeSession(SESSION_A)
         reportHotStart(installStart - 10, installStart + INSTALL_DURATION_MILLIS + 10)
 
@@ -432,7 +427,7 @@ class StartupTrackingInstrumentedTest {
         assertEquals(previousSessionId, coldStart.attributes.get(PREVIOUS_SESSION_ID_KEY))
         assertTrue(installSpans().isEmpty())
 
-        // Deterministically put the rollover between parent creation and deferred child creation.
+        // Rotate after AppStart creation, before its deferred installation span.
         sessionManager.changeSession(SESSION_B)
         completeInstallTiming(installEndElapsed)
 
@@ -485,7 +480,7 @@ class StartupTrackingInstrumentedTest {
     }
 
     private fun resetStartupState() {
-        // The production singleton normally lasts for the process. Reset only fixture state here.
+        // Reset shared startup state between tests.
         val startupClass = StartupModuleIntegration::class.java
         val stateFields: List<Pair<String, Any?>> = listOf(
             "isInitializationReported" to false,

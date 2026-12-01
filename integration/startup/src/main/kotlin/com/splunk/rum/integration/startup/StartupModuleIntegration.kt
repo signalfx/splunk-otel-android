@@ -76,8 +76,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         synchronized(lock) {
             latestSdkSessionId = sessionId.takeIf { it.isNotEmpty() }
             sdkSessionChangeCount++
-            // The session listener is registered before the session manager installs. Do not read
-            // sessionManager.sessionId here: that getter can create or rotate a session.
+            // Use callback IDs; reading sessionId here can create or rotate a session.
             if (!isInstallComplete && installationSessionId == null && sessionId.isNotEmpty()) {
                 installationSessionId = sessionId
             }
@@ -161,6 +160,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             }
         }
 
+        // AppStart creation can rotate the session; compare SDK state before and after.
         val ownershipBefore = if (shouldReportInitialization) sdkSessionOwnership() else null
         val span = provider.get(GlobalRumConstants.RUM_TRACER_NAME)
             .spanBuilder(RumConstants.APP_START_SPAN_NAME)
@@ -188,8 +188,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
     }
 
     private fun sdkSessionOwnership(): Pair<String?, Long> = synchronized(sessionManager) {
-        // Session callbacks run under the manager's monitor. Wait for an in-progress callback,
-        // using the same manager -> startup lock order, without invoking a creating getter.
+        // Wait for active callbacks using their lock order: session manager, then startup.
         synchronized(lock) { latestSdkSessionId to sdkSessionChangeCount }
     }
 
@@ -219,8 +218,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             ?.get(GlobalRumConstants.SESSION_ID_KEY)
         val originalSessionId = synchronized(lock) { installationSessionId }
 
-        // The exported session.id may be supplied by the customer. SDK ownership was captured
-        // around parent creation and must remain fixed even if this diagnostic is deferred.
+        // Keep the SDK session check made at AppStart creation; exported IDs can be overridden.
         if (appStartSessionId.isNullOrEmpty() || !hasMatchingSdkSession) {
             Logger.d(TAG, "Omitting installation diagnostic outside its original session")
             return
@@ -255,9 +253,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
 
         val installEndTimestamp = installStartTimestamp + (installEndElapsed - installStartElapsed)
 
-        // With foreground aware sessions there may be no session during installation. Keep normal
-        // cold startup and late installation, but do not attach an earlier background installation
-        // to a later AppStart. Compare the completed interval, not session.start or an age cutoff.
+        // With no installation session, omit timing that ended before AppStart began.
         if (originalSessionId == null && installEndTimestamp < appStartTimestamp) {
             Logger.d(TAG, "Omitting installation diagnostic that completed before AppStart")
             return

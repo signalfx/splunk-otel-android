@@ -34,8 +34,7 @@ class SessionIdSpanProcessor(private val sessionManager: ISplunkSessionManager) 
         val installationAttributes = installationParentAttributes(parentContext, span)
         val parentSessionId = installationAttributes?.get(SESSION_ID_KEY)
         if (parentSessionId != null) {
-            // A fresh lookup can rotate the session after AppStart, especially when its installation
-            // diagnostic is deferred. Keep the parent's ancestry instead.
+            // Inherit AppStart's session attributes; a fresh lookup could rotate the session.
             span.setAttribute(SESSION_ID_KEY, parentSessionId)
             installationAttributes.get(PREVIOUS_SESSION_ID_KEY)?.let { span.setAttribute(PREVIOUS_SESSION_ID_KEY, it) }
             return
