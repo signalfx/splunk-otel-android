@@ -33,6 +33,7 @@ import com.splunk.rum.startup.ApplicationStartupTimekeeper
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.context.Context as OtelContext
+import io.opentelemetry.sdk.trace.ReadableSpan
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import java.util.concurrent.TimeUnit
 
@@ -45,6 +46,10 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
     private val lock = Any()
 
     private val cache: MutableList<StartupData> = mutableListOf()
+
+    private var installationSessionId: String? = null
+
+    override val observesSessionChanges: Boolean = true
 
     @Volatile
     private var isInitializationReported = false
@@ -63,6 +68,16 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         moduleConfigurations: List<ModuleConfiguration>
     ) {
         Logger.d(TAG, "onInstall()")
+    }
+
+    override fun onSessionChange(sessionId: String) {
+        synchronized(lock) {
+            // The session listener is registered before the session manager installs. Do not read
+            // sessionManager.sessionId here: that getter can create or rotate a session.
+            if (!isInstallComplete && installationSessionId == null && sessionId.isNotEmpty()) {
+                installationSessionId = sessionId
+            }
+        }
     }
 
     override fun onPostInstall() {
@@ -148,7 +163,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             .startSpan()
 
         if (shouldReportInitialization) {
-            reportInstallSpan(span, provider)
+            reportInstallSpan(span, provider, startTimestamp)
         }
 
         // Actual screen.name as set by SplunkInternalGlobalAttributeSpanProcessor is overwritten here to set it to
@@ -162,16 +177,27 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         Logger.d(TAG) { "reportEventInternal() - span sent successfully for: $name" }
     }
 
-    private fun reportInstallSpan(appStartSpan: Span, provider: SdkTracerProvider) {
+    private fun reportInstallSpan(appStartSpan: Span, provider: SdkTracerProvider, appStartTimestamp: Long) {
         if (AgentIntegration.installEndElapsed == null) {
-            AgentIntegration.onInstallTimingComplete = { emitInstallSpan(appStartSpan, provider) }
+            AgentIntegration.onInstallTimingComplete = { emitInstallSpan(appStartSpan, provider, appStartTimestamp) }
             Logger.d(TAG) { "reportInstallSpan() - installEndElapsed not yet available, deferring" }
             return
         }
-        emitInstallSpan(appStartSpan, provider)
+        emitInstallSpan(appStartSpan, provider, appStartTimestamp)
     }
 
-    private fun emitInstallSpan(appStartSpan: Span, provider: SdkTracerProvider) {
+    private fun emitInstallSpan(appStartSpan: Span, provider: SdkTracerProvider, appStartTimestamp: Long) {
+        val appStartSessionId = (appStartSpan as? ReadableSpan)?.attributes
+            ?.get(GlobalRumConstants.SESSION_ID_KEY)
+        val originalSessionId = synchronized(lock) { installationSessionId }
+
+        if (appStartSessionId.isNullOrEmpty() ||
+            (originalSessionId != null && originalSessionId != appStartSessionId)
+        ) {
+            Logger.d(TAG, "Omitting installation diagnostic outside its original session")
+            return
+        }
+
         val modules = modules.values
 
         val firstInitialization =
@@ -200,6 +226,14 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         }
 
         val installEndTimestamp = installStartTimestamp + (installEndElapsed - installStartElapsed)
+
+        // With foreground aware sessions there may be no session during installation. Keep normal
+        // cold startup and late installation, but do not attach an earlier background installation
+        // to a later AppStart. Compare the completed interval, not session.start or an age cutoff.
+        if (originalSessionId == null && installEndTimestamp < appStartTimestamp) {
+            Logger.d(TAG, "Omitting installation diagnostic that completed before AppStart")
+            return
+        }
 
         Logger.d(TAG) {
             "reportInstallSpan() startTimestamp: $installStartTimestamp, " +
