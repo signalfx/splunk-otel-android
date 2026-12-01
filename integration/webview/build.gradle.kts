@@ -21,6 +21,10 @@ ext {
 
 android {
     namespace = "com.splunk.rum.integration.webview"
+
+    defaultConfig {
+        testInstrumentationRunner = "com.splunk.rum.integration.webview.WebViewSessionBridgeTest"
+    }
 }
 
 dependencies {

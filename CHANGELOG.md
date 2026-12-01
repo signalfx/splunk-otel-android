@@ -9,7 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ##### New features:
 * Added `SessionConfiguration.allowBackgroundSessionCreation` (default `true`), which preserves background session creation. Set it to `false` to create sessions only after an Activity starts.
-* The Android WebView bridge returns `""` for its session ID and `null` for session metadata while no mobile session exists. Both getters return current values when a session starts or ends.
+* When there is no mobile session, Android WebView JavaScript receives `""` from `getNativeSessionId()` and `undefined` from `getNativeSessionMetadata()`. The native Android metadata API returns `null`. Both WebView getters read the current session on each call.
 
 ##### Breaking changes:
 * Foreground-aware sessions can run without a current session. `SessionState.id`, `start`, `lastActivity`, and `ISession.metadata` are now nullable. Check for `null` before using them, including when passing metadata to an integration. Java callers need explicit null checks. For example, Kotlin callers can use `SplunkRum.instance.session.state.id?.let { id -> /* use id */ }`.
