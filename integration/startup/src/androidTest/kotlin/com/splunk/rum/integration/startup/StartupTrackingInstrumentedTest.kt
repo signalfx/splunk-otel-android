@@ -24,16 +24,21 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.integration.agent.common.attributes.MutableAttributes
 import com.splunk.rum.integration.agent.internal.AgentIntegration
+import com.splunk.rum.integration.agent.internal.processor.GlobalAttributeSpanProcessor
 import com.splunk.rum.integration.agent.internal.processor.SessionIdSpanProcessor
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import com.splunk.rum.integration.agent.internal.session.SessionSnapshot
 import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager
 import com.splunk.rum.startup.ApplicationStartupTimekeeper
-import io.opentelemetry.api.common.Attributes
+import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.common.CompletableResultCode
+import io.opentelemetry.sdk.trace.ReadWriteSpan
+import io.opentelemetry.sdk.trace.ReadableSpan
 import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.SpanProcessor
 import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
 import io.opentelemetry.sdk.trace.export.SpanExporter
@@ -80,6 +85,8 @@ class StartupTrackingInstrumentedTest {
 
     private lateinit var tracerProvider: SdkTracerProvider
     private lateinit var sessionManager: TestSessionManager
+    private lateinit var globalAttributes: MutableAttributes
+    private var onAppStart: (() -> Unit)? = null
 
     @Before
     fun setUp() {
@@ -87,16 +94,30 @@ class StartupTrackingInstrumentedTest {
         resetStartupState()
         exportedSpans.clear()
         sessionManager = TestSessionManager()
+        globalAttributes = MutableAttributes()
+        onAppStart = null
         configureTracerProvider()
     }
 
     private fun configureTracerProvider(includeSessionProcessor: Boolean = true) {
         tracerProvider = SdkTracerProvider.builder()
+            .addSpanProcessor(GlobalAttributeSpanProcessor(globalAttributes))
             .apply {
                 if (includeSessionProcessor) {
                     addSpanProcessor(SessionIdSpanProcessor(sessionManager))
                 }
             }
+            .addSpanProcessor(object : SpanProcessor {
+                override fun onStart(parentContext: Context, span: ReadWriteSpan) {
+                    if (span.name == RumConstants.APP_START_SPAN_NAME) {
+                        onAppStart?.invoke()
+                    }
+                }
+
+                override fun isStartRequired(): Boolean = true
+                override fun onEnd(span: ReadableSpan) = Unit
+                override fun isEndRequired(): Boolean = false
+            })
             .addSpanProcessor(SimpleSpanProcessor.create(collectingExporter))
             .build()
         SplunkOpenTelemetrySdk.instance = OpenTelemetrySdk.builder()
@@ -162,6 +183,50 @@ class StartupTrackingInstrumentedTest {
         )
 
         assertEquals("Install span should still only be reported once after hot start", 1, installSpans().size)
+    }
+
+    @Test
+    fun customSessionIdRetainsColdStartInstallationDiagnostic() {
+        globalAttributes[SESSION_ID_KEY] = CUSTOM_SESSION_C
+        val installStart = System.currentTimeMillis() - 150
+        recordInstallTiming(installStart)
+        installAgent()
+
+        val startupStart = installStart - 10
+        val startupEnd = installStart + INSTALL_DURATION_MILLIS + 10
+        reportColdStart(startupStart, startupEnd)
+
+        val coldStart = appStartSpans().single()
+        assertSpanTiming(coldStart, startupStart, startupEnd)
+        assertEquals(CUSTOM_SESSION_C, coldStart.attributes.get(SESSION_ID_KEY))
+        assertEquals("A custom session ID must not discard a normal cold installation", 1, installSpans().size)
+        assertInstallSpan(coldStart, installStart, expectedSessionId = CUSTOM_SESSION_C)
+        assertEquals("A custom exported ID must not introduce a creating SDK session read", 0, sessionManager.idReads)
+    }
+
+    @Test
+    fun constantCustomSessionIdDoesNotHideSdkRollover() {
+        assertCustomSessionIdDoesNotHideRollover(CUSTOM_SESSION_C)
+    }
+
+    @Test
+    fun customSessionIdMatchingOriginalSdkSessionDoesNotHideRollover() {
+        assertCustomSessionIdDoesNotHideRollover(SESSION_A)
+    }
+
+    @Test
+    fun changedCustomSessionIdRetainsDiagnosticWhenSdkSessionIsUnchanged() {
+        globalAttributes[SESSION_ID_KEY] = CUSTOM_SESSION_C
+        val installStart = System.currentTimeMillis() - 150
+        recordInstallTiming(installStart)
+        installAgent()
+
+        globalAttributes[SESSION_ID_KEY] = CUSTOM_SESSION_D
+        reportColdStart(installStart - 10, installStart + INSTALL_DURATION_MILLIS + 10)
+
+        val coldStart = appStartSpans().single()
+        assertEquals(CUSTOM_SESSION_D, coldStart.attributes.get(SESSION_ID_KEY))
+        assertInstallSpan(coldStart, installStart, expectedSessionId = CUSTOM_SESSION_D)
     }
 
     @Test
@@ -286,6 +351,37 @@ class StartupTrackingInstrumentedTest {
     }
 
     @Test
+    fun deferredInstallKeepsCustomParentSessionWhenSdkSessionChanges() {
+        assertDeferredInstallKeepsParentSession(previousSessionId = null, exportedSessionId = CUSTOM_SESSION_C)
+    }
+
+    @Test
+    fun deferredInstallKeepsCustomParentPreviousSessionWhenSdkSessionChanges() {
+        assertDeferredInstallKeepsParentSession(
+            previousSessionId = SESSION_PREVIOUS,
+            exportedSessionId = CUSTOM_SESSION_C
+        )
+    }
+
+    @Test
+    fun sdkRolloverDuringCustomAppStartCreationOmitsOnlyInstallationDiagnostic() {
+        globalAttributes[SESSION_ID_KEY] = CUSTOM_SESSION_C
+        val installStart = System.currentTimeMillis() - 150
+        recordInstallTiming(installStart)
+        installAgent()
+        onAppStart = { sessionManager.changeSession(SESSION_B) }
+
+        val startupStart = installStart - 10
+        val startupEnd = installStart + INSTALL_DURATION_MILLIS + 10
+        reportColdStart(startupStart, startupEnd)
+
+        val coldStart = appStartSpans().single()
+        assertEquals(CUSTOM_SESSION_C, coldStart.attributes.get(SESSION_ID_KEY))
+        assertSpanTiming(coldStart, startupStart, startupEnd)
+        assertTrue("Ambiguous SDK ownership must not attach installation to a new session", installSpans().isEmpty())
+    }
+
+    @Test
     fun missingParentSessionOmitsOnlyInstallationDiagnostic() {
         tracerProvider.shutdown().join(5, TimeUnit.SECONDS)
         configureTracerProvider(includeSessionProcessor = false)
@@ -300,7 +396,30 @@ class StartupTrackingInstrumentedTest {
         assertTrue("An installation diagnostic needs an owning parent session", installSpans().isEmpty())
     }
 
-    private fun assertDeferredInstallKeepsParentSession(previousSessionId: String?) {
+    private fun assertCustomSessionIdDoesNotHideRollover(exportedSessionId: String) {
+        globalAttributes[SESSION_ID_KEY] = exportedSessionId
+        val installStart = System.currentTimeMillis() - 150
+        recordInstallTiming(installStart)
+        installAgent()
+
+        sessionManager.changeSession(SESSION_B)
+        val startupStart = System.currentTimeMillis() - START_DURATION_MILLIS
+        val startupEnd = startupStart + START_DURATION_MILLIS
+        reportWarmStart(startupStart, startupEnd)
+
+        val warmStart = appStartSpans().single()
+        assertEquals(exportedSessionId, warmStart.attributes.get(SESSION_ID_KEY))
+        assertSpanTiming(warmStart, startupStart, startupEnd)
+        assertTrue("The exported ID must not hide a real SDK session rollover", installSpans().isEmpty())
+    }
+
+    private fun assertDeferredInstallKeepsParentSession(
+        previousSessionId: String?,
+        exportedSessionId: String = SESSION_A
+    ) {
+        if (exportedSessionId != SESSION_A) {
+            globalAttributes[SESSION_ID_KEY] = exportedSessionId
+        }
         sessionManager.previousSessionId = previousSessionId
         val installStart = System.currentTimeMillis() - 150
         val installEndElapsed = recordInstallTiming(installStart, complete = false)
@@ -309,7 +428,7 @@ class StartupTrackingInstrumentedTest {
 
         reportColdStart(installStart - 10, installStart + INSTALL_DURATION_MILLIS + 10)
         val coldStart = appStartSpans().single()
-        assertEquals(SESSION_A, coldStart.attributes.get(SESSION_ID_KEY))
+        assertEquals(exportedSessionId, coldStart.attributes.get(SESSION_ID_KEY))
         assertEquals(previousSessionId, coldStart.attributes.get(PREVIOUS_SESSION_ID_KEY))
         assertTrue(installSpans().isEmpty())
 
@@ -317,10 +436,10 @@ class StartupTrackingInstrumentedTest {
         sessionManager.changeSession(SESSION_B)
         completeInstallTiming(installEndElapsed)
 
-        assertInstallSpan(coldStart, installStart, previousSessionId)
+        assertInstallSpan(coldStart, installStart, previousSessionId, exportedSessionId)
         assertEquals(
             "The child must inherit its parent's session without a current-session read",
-            1,
+            if (exportedSessionId == SESSION_A) 1 else 0,
             sessionManager.idReads
         )
     }
@@ -332,7 +451,7 @@ class StartupTrackingInstrumentedTest {
             SplunkOpenTelemetrySdk.instance!!,
             sessionManager,
             listOf(StartupModuleConfiguration()),
-            Attributes.empty()
+            globalAttributes
         )
     }
 
@@ -345,11 +464,16 @@ class StartupTrackingInstrumentedTest {
         return endElapsed
     }
 
-    private fun assertInstallSpan(parent: SpanData, installStart: Long, previousSessionId: String? = null) {
+    private fun assertInstallSpan(
+        parent: SpanData,
+        installStart: Long,
+        previousSessionId: String? = null,
+        expectedSessionId: String = SESSION_A
+    ) {
         val installSpan = installSpans().single()
         assertEquals("Installation should remain a child of AppStart", parent.spanId, installSpan.parentSpanId)
         assertEquals(parent.traceId, installSpan.traceId)
-        assertEquals(SESSION_A, installSpan.attributes.get(SESSION_ID_KEY))
+        assertEquals(expectedSessionId, installSpan.attributes.get(SESSION_ID_KEY))
         assertEquals(previousSessionId, installSpan.attributes.get(PREVIOUS_SESSION_ID_KEY))
         assertSpanTiming(installSpan, installStart, installStart + INSTALL_DURATION_MILLIS)
         assertTrue(installSpan.events.any { it.name == "startup_initialized" })
@@ -363,10 +487,12 @@ class StartupTrackingInstrumentedTest {
     private fun resetStartupState() {
         // The production singleton normally lasts for the process. Reset only fixture state here.
         val startupClass = StartupModuleIntegration::class.java
-        val stateFields = listOf(
+        val stateFields: List<Pair<String, Any?>> = listOf(
             "isInitializationReported" to false,
             "isInstallComplete" to false,
-            "installationSessionId" to null
+            "installationSessionId" to null,
+            "latestSdkSessionId" to null,
+            "sdkSessionChangeCount" to 0L
         )
         for ((name, value) in stateFields) {
             startupClass.getDeclaredField(name).apply { isAccessible = true }.set(StartupModuleIntegration, value)
@@ -466,5 +592,7 @@ class StartupTrackingInstrumentedTest {
         const val SESSION_A = "11111111111111111111111111111111"
         const val SESSION_B = "22222222222222222222222222222222"
         const val SESSION_PREVIOUS = "33333333333333333333333333333333"
+        const val CUSTOM_SESSION_C = "44444444444444444444444444444444"
+        const val CUSTOM_SESSION_D = "55555555555555555555555555555555"
     }
 }

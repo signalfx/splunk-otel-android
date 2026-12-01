@@ -48,6 +48,8 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
     private val cache: MutableList<StartupData> = mutableListOf()
 
     private var installationSessionId: String? = null
+    private var latestSdkSessionId: String? = null
+    private var sdkSessionChangeCount = 0L
 
     override val observesSessionChanges: Boolean = true
 
@@ -72,6 +74,8 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
 
     override fun onSessionChange(sessionId: String) {
         synchronized(lock) {
+            latestSdkSessionId = sessionId.takeIf { it.isNotEmpty() }
+            sdkSessionChangeCount++
             // The session listener is registered before the session manager installs. Do not read
             // sessionManager.sessionId here: that getter can create or rotate a session.
             if (!isInstallComplete && installationSessionId == null && sessionId.isNotEmpty()) {
@@ -157,13 +161,19 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             }
         }
 
+        val ownershipBefore = if (shouldReportInitialization) sdkSessionOwnership() else null
         val span = provider.get(GlobalRumConstants.RUM_TRACER_NAME)
             .spanBuilder(RumConstants.APP_START_SPAN_NAME)
             .setStartTimestamp(startTimestamp, TimeUnit.MILLISECONDS)
             .startSpan()
 
         if (shouldReportInitialization) {
-            reportInstallSpan(span, provider, startTimestamp)
+            val ownershipAfter = sdkSessionOwnership()
+            val hasMatchingSdkSession = synchronized(lock) {
+                ownershipBefore == ownershipAfter &&
+                    (installationSessionId == null || installationSessionId == ownershipAfter.first)
+            }
+            reportInstallSpan(span, provider, startTimestamp, hasMatchingSdkSession)
         }
 
         // Actual screen.name as set by SplunkInternalGlobalAttributeSpanProcessor is overwritten here to set it to
@@ -177,23 +187,41 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         Logger.d(TAG) { "reportEventInternal() - span sent successfully for: $name" }
     }
 
-    private fun reportInstallSpan(appStartSpan: Span, provider: SdkTracerProvider, appStartTimestamp: Long) {
+    private fun sdkSessionOwnership(): Pair<String?, Long> = synchronized(sessionManager) {
+        // Session callbacks run under the manager's monitor. Wait for an in-progress callback,
+        // using the same manager -> startup lock order, without invoking a creating getter.
+        synchronized(lock) { latestSdkSessionId to sdkSessionChangeCount }
+    }
+
+    private fun reportInstallSpan(
+        appStartSpan: Span,
+        provider: SdkTracerProvider,
+        appStartTimestamp: Long,
+        hasMatchingSdkSession: Boolean
+    ) {
         if (AgentIntegration.installEndElapsed == null) {
-            AgentIntegration.onInstallTimingComplete = { emitInstallSpan(appStartSpan, provider, appStartTimestamp) }
+            AgentIntegration.onInstallTimingComplete = {
+                emitInstallSpan(appStartSpan, provider, appStartTimestamp, hasMatchingSdkSession)
+            }
             Logger.d(TAG) { "reportInstallSpan() - installEndElapsed not yet available, deferring" }
             return
         }
-        emitInstallSpan(appStartSpan, provider, appStartTimestamp)
+        emitInstallSpan(appStartSpan, provider, appStartTimestamp, hasMatchingSdkSession)
     }
 
-    private fun emitInstallSpan(appStartSpan: Span, provider: SdkTracerProvider, appStartTimestamp: Long) {
+    private fun emitInstallSpan(
+        appStartSpan: Span,
+        provider: SdkTracerProvider,
+        appStartTimestamp: Long,
+        hasMatchingSdkSession: Boolean
+    ) {
         val appStartSessionId = (appStartSpan as? ReadableSpan)?.attributes
             ?.get(GlobalRumConstants.SESSION_ID_KEY)
         val originalSessionId = synchronized(lock) { installationSessionId }
 
-        if (appStartSessionId.isNullOrEmpty() ||
-            (originalSessionId != null && originalSessionId != appStartSessionId)
-        ) {
+        // The exported session.id may be supplied by the customer. SDK ownership was captured
+        // around parent creation and must remain fixed even if this diagnostic is deferred.
+        if (appStartSessionId.isNullOrEmpty() || !hasMatchingSdkSession) {
             Logger.d(TAG, "Omitting installation diagnostic outside its original session")
             return
         }
