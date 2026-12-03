@@ -268,8 +268,57 @@ class StartupTrackingInstrumentedTest {
     }
 
     @Test
+    fun restoredInstallationSessionRetainsDiagnosticBeforeLaterWarmStart() {
+        sessionManager.sessionIdOnInstall = null
+        val installStart = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(2)
+        recordInstallTiming(installStart)
+        installAgent()
+        assertEquals(0, sessionManager.idReads)
+
+        val startupStart = System.currentTimeMillis() - START_DURATION_MILLIS
+        reportWarmStart(startupStart, startupStart + START_DURATION_MILLIS)
+
+        val warmStart = appStartSpans().single()
+        assertEquals(SESSION_A, warmStart.attributes.get(SESSION_ID_KEY))
+        assertInstallSpan(warmStart, installStart)
+    }
+
+    @Test
+    fun restoredInstallationSessionOmitsDiagnosticAfterRolloverDuringInstall() {
+        sessionManager.sessionIdOnInstall = null
+        sessionManager.sessionIdChangedDuringInstall = SESSION_B
+        val installStart = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(2)
+        recordInstallTiming(installStart)
+        installAgent()
+
+        val startupStart = System.currentTimeMillis() - START_DURATION_MILLIS
+        reportWarmStart(startupStart, startupStart + START_DURATION_MILLIS)
+
+        val warmStart = appStartSpans().single()
+        assertEquals(SESSION_B, warmStart.attributes.get(SESSION_ID_KEY))
+        assertEquals(SESSION_A, warmStart.attributes.get(PREVIOUS_SESSION_ID_KEY))
+        assertTrue("The rollover must not replace the restored install session", installSpans().isEmpty())
+    }
+
+    @Test
+    fun restoredInstallationSessionOmitsDiagnosticAfterRolloverDuringAppStart() {
+        sessionManager.sessionIdOnInstall = null
+        val installStart = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(2)
+        recordInstallTiming(installStart)
+        installAgent()
+        onAppStart = { sessionManager.changeSession(SESSION_B) }
+
+        val startupStart = System.currentTimeMillis() - START_DURATION_MILLIS
+        reportWarmStart(startupStart, startupStart + START_DURATION_MILLIS)
+
+        val warmStart = appStartSpans().single()
+        assertEquals(SESSION_A, warmStart.attributes.get(SESSION_ID_KEY))
+        assertTrue("Ownership changed during AppStart creation", installSpans().isEmpty())
+    }
+
+    @Test
     fun rolloverDuringInstallationDoesNotReplaceOriginalOwnership() {
-        sessionManager.sessionIdAfterInitialNotification = SESSION_B
+        sessionManager.sessionIdChangedDuringInstall = SESSION_B
         val installStart = System.currentTimeMillis() - 150
         recordInstallTiming(installStart)
         installAgent()
@@ -321,6 +370,8 @@ class StartupTrackingInstrumentedTest {
     @Test
     fun installationWithoutOriginRetainsLateInstallAfterCachedWarmStart() {
         sessionManager.sessionIdOnInstall = null
+        sessionManager.currentSessionId = null
+        sessionManager.sessionIdChangedDuringInstall = SESSION_A
         val installStart = System.currentTimeMillis() - 50
         recordInstallTiming(installStart)
         val startupStart = installStart - START_DURATION_MILLIS - 10
@@ -548,9 +599,12 @@ class StartupTrackingInstrumentedTest {
 
     private class TestSessionManager : ISplunkSessionManager {
         var sessionIdOnInstall: String? = SESSION_A
-        var sessionIdAfterInitialNotification: String? = null
+        var sessionIdChangedDuringInstall: String? = null
         var currentSessionId: String? = SESSION_A
         var idReads = 0
+            private set
+
+        override var sessionIdAtInstall: String? = null
             private set
 
         override val sessionId: String
@@ -566,8 +620,9 @@ class StartupTrackingInstrumentedTest {
         override val sessionListeners = mutableSetOf<SplunkSessionManager.SessionListener>()
 
         override fun install(application: Application) {
+            sessionIdAtInstall = sessionIdOnInstall ?: currentSessionId
             sessionIdOnInstall?.let { changeSession(it, previousSessionId) }
-            sessionIdAfterInitialNotification?.let { changeSession(it) }
+            sessionIdChangedDuringInstall?.let { changeSession(it) }
         }
 
         fun changeSession(id: String, previousId: String? = currentSessionId) {

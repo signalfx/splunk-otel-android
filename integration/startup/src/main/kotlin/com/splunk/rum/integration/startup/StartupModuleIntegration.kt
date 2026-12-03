@@ -70,16 +70,20 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         moduleConfigurations: List<ModuleConfiguration>
     ) {
         Logger.d(TAG, "onInstall()")
+        val originalSessionId = sessionManager.sessionIdAtInstall
+        synchronized(lock) {
+            installationSessionId = originalSessionId
+            // Restoring a session does not notify listeners. Keep any newer ID already observed.
+            if (latestSdkSessionId == null) {
+                latestSdkSessionId = originalSessionId
+            }
+        }
     }
 
     override fun onSessionChange(sessionId: String) {
         synchronized(lock) {
             latestSdkSessionId = sessionId.takeIf { it.isNotEmpty() }
             sdkSessionChangeCount++
-            // Use callback IDs; reading sessionId here can create or rotate a session.
-            if (!isInstallComplete && installationSessionId == null && sessionId.isNotEmpty()) {
-                installationSessionId = sessionId
-            }
         }
     }
 
