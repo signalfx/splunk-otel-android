@@ -28,6 +28,7 @@ import com.splunk.rum.integration.agent.api.configuration.ConfigurationManager
 import com.splunk.rum.integration.agent.api.exporter.LoggerLogRecordExporter
 import com.splunk.rum.integration.agent.api.exporter.LoggerSpanExporter
 import com.splunk.rum.integration.agent.api.resource.AgentResource
+import com.splunk.rum.integration.agent.api.session.SessionListener
 import com.splunk.rum.integration.agent.common.attributes.MutableAttributes
 import com.splunk.rum.integration.agent.common.module.ModuleConfiguration
 import com.splunk.rum.integration.agent.internal.AgentIntegration
@@ -141,18 +142,15 @@ internal object SplunkRumAgentCore {
 
         sessionManager.sessionListeners += object : SplunkSessionManager.SessionListener {
             override fun onSessionChanged(sessionId: String, timestamp: Long) {
-                agentConfiguration.session.listeners.forEachFast {
-                    it.onSessionChanged(
-                        newSessionId = sessionId,
-                        previousSessionId = sessionManager.previousSessionId
-                    )
-                }
+                notifySessionListeners(
+                    agentConfiguration.session.listeners,
+                    sessionId,
+                    sessionManager.previousSessionId
+                )
             }
 
             override fun onSessionEnded(sessionId: String, timestamp: Long) {
-                agentConfiguration.session.listeners.forEachFast {
-                    it.onSessionChanged(newSessionId = null, previousSessionId = sessionId)
-                }
+                notifySessionListeners(agentConfiguration.session.listeners, null, sessionId)
             }
         }
 
@@ -164,6 +162,17 @@ internal object SplunkRumAgentCore {
         }
 
         return openTelemetry
+    }
+
+    private fun notifySessionListeners(
+        listeners: List<SessionListener>,
+        newSessionId: String?,
+        previousSessionId: String?
+    ) {
+        listeners.forEachFast { listener ->
+            runCatching { listener.onSessionChanged(newSessionId, previousSessionId) }
+                .onFailure { Logger.e(TAG, "Session listener failed", it) }
+        }
     }
 
     /**
