@@ -44,10 +44,19 @@ class CrashReporterInstrumentation {
 
     /** Installs the crash reporting uncaught exception handler. No-ops if already installed. */
     fun install(application: Application, openTelemetry: OpenTelemetry) {
+        install(application, openTelemetry) { false }
+    }
+
+    /** Installs crash reporting with an optional duplicate check supplied by the SDK integration. */
+    fun install(
+        application: Application,
+        openTelemetry: OpenTelemetry,
+        suppressDuplicate: (Throwable) -> Boolean
+    ) {
         if (!installed.compareAndSet(false, true)) {
             return
         }
         val extractors = additionalExtractors + RuntimeDetailsExtractor.create(application)
-        CrashReporter(openTelemetry, extractors).install()
+        CrashReporter(openTelemetry, extractors, suppressDuplicate).install()
     }
 }

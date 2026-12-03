@@ -28,11 +28,14 @@ import java.util.concurrent.TimeUnit
 internal class CrashReportingExceptionHandler(
     private val crashSender: (CrashDetails) -> Unit,
     private val sdkLoggerProvider: SdkLoggerProvider?,
-    private val existingHandler: Thread.UncaughtExceptionHandler?
+    private val existingHandler: Thread.UncaughtExceptionHandler?,
+    private val suppressDuplicate: (Throwable) -> Boolean = { false }
 ) : Thread.UncaughtExceptionHandler {
 
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
         try {
+            if (shouldSuppress(throwable)) return
+
             crashSender(CrashDetails(thread, throwable))
 
             // Do our best to make sure the crash makes it out of the VM before it dies.
@@ -41,6 +44,12 @@ internal class CrashReportingExceptionHandler(
             // Always delegate, even if reporting/flushing threw (e.g. OutOfMemoryError).
             existingHandler?.uncaughtException(thread, throwable)
         }
+    }
+
+    private fun shouldSuppress(throwable: Throwable): Boolean = try {
+        suppressDuplicate(throwable)
+    } catch (_: Throwable) {
+        false
     }
 
     private companion object {

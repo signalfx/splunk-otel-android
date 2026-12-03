@@ -32,6 +32,51 @@ import org.junit.Test
 class CrashReportingExceptionHandlerTest {
 
     @Test
+    fun `suppressed report still delegates the original crash`() {
+        val thread = Thread.currentThread()
+        val throwable = RuntimeException("duplicate crash")
+        val callOrder = mutableListOf<String>()
+        val handler = CrashReportingExceptionHandler(
+            crashSender = { callOrder += "report" },
+            sdkLoggerProvider = null,
+            existingHandler = Thread.UncaughtExceptionHandler { delegatedThread, delegatedThrowable ->
+                callOrder += "existing"
+                assertSame(thread, delegatedThread)
+                assertSame(throwable, delegatedThrowable)
+            },
+            suppressDuplicate = { it === throwable }
+        )
+
+        handler.uncaughtException(thread, throwable)
+
+        assertEquals(listOf("existing"), callOrder)
+    }
+
+    @Test
+    fun `reports and delegates the crash when duplicate detection throws`() {
+        val thread = Thread.currentThread()
+        val throwable = RuntimeException("original crash")
+        val callOrder = mutableListOf<String>()
+        val handler = CrashReportingExceptionHandler(
+            crashSender = {
+                callOrder += "report"
+                assertEquals(CrashDetails(thread, throwable), it)
+            },
+            sdkLoggerProvider = null,
+            existingHandler = Thread.UncaughtExceptionHandler { delegatedThread, delegatedThrowable ->
+                callOrder += "existing"
+                assertSame(thread, delegatedThread)
+                assertSame(throwable, delegatedThrowable)
+            },
+            suppressDuplicate = { throw IllegalStateException("duplicate check failed") }
+        )
+
+        handler.uncaughtException(thread, throwable)
+
+        assertEquals(listOf("report", "existing"), callOrder)
+    }
+
+    @Test
     fun `reports crash then delegates to existing handler with same arguments`() {
         val callOrder = mutableListOf<String>()
         var reportedDetails: CrashDetails? = null
