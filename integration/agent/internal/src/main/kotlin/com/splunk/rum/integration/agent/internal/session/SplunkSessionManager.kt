@@ -37,6 +37,10 @@ import java.util.concurrent.TimeUnit
 
 interface ISplunkSessionManager {
     val sessionId: String
+
+    /** The session selected at install, including a restored session. Reading it cannot rotate it. */
+    val sessionIdAtInstall: String? get() = null
+
     val sessionStart: Long
     val sessionLastActivity: Long
     val sessionSnapshot: SessionSnapshot
@@ -113,13 +117,16 @@ class SplunkSessionManager internal constructor(
 
     override val sessionListeners: MutableSet<SessionListener> = HashSet()
 
+    override var sessionIdAtInstall: String? = null
+        private set
+
     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
     internal var sessionBackgroundTimeout: Long = DEFAULT_SESSION_BACKGROUND_TIMEOUT
 
     private var maxSessionLength: Long = DEFAULT_SESSION_LENGTH
 
     override fun install(application: Application) {
-        createNewSessionIfNeeded()
+        sessionIdAtInstall = createNewSessionIfNeeded()
 
         appStateObserver.listeners.add(AppStateObserverListener())
         appStateObserver.attach(application)
