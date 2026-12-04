@@ -327,6 +327,34 @@ class SplunkRumAgentCoreTest {
     }
 
     @Test
+    fun `crash is stored once when the span pipeline exports before the process dies`() {
+        cleanupStorage()
+        val configuration = AgentConfiguration(
+            endpoint = EndpointConfiguration("test", "test-token"),
+            appName = "test-app",
+            deploymentEnvironment = "test"
+        )
+        val openTelemetry = SplunkRum.install(application, configuration).openTelemetry as OpenTelemetrySdk
+
+        openTelemetry.sdkLoggerProvider.get("com.splunk.rum.crash")
+            .logRecordBuilder()
+            .setAttribute(LOG_EVENT_NAME_KEY, "device.crash")
+            .emit()
+        openTelemetry.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS)
+        // A regular span proves that the span pipeline writes to storage in this test.
+        openTelemetry.getTracer("test").spanBuilder("pipeline.probe").startSpan().end()
+        // Stands in for the batch span processor's scheduled export running before the process dies.
+        openTelemetry.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS)
+
+        val payloads = testStorageDir.walk()
+            .filter { it.isFile }
+            .map { String(it.readBytes(), Charsets.ISO_8859_1) }
+            .toList()
+        assertEquals(1, payloads.count { it.contains("pipeline.probe") })
+        assertEquals("crash must be stored exactly once", 1, payloads.count { it.contains("device.crash") })
+    }
+
+    @Test
     fun `install does not configure context storage provider when sampled out`() {
         `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
         assertNull(System.getProperty(contextStorageProviderProperty))
