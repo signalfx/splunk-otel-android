@@ -34,6 +34,12 @@ import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.sdk.logs.SdkLoggerProvider
 import java.util.concurrent.TimeUnit
 
+/**
+ * Reports app lifecycle events as logs. Events that happen before SDK install are cached.
+ * With background session creation on, the first ten are reported at install. With it off,
+ * the current foreground attempt's CREATED and FOREGROUND events wait for the first session
+ * and keep their original timestamps.
+ */
 internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<ApplicationLifecycleModuleConfiguration>(
     defaultModuleConfiguration = ApplicationLifecycleModuleConfiguration()
 ) {
@@ -47,10 +53,11 @@ internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<Applic
     @Volatile
     private var canReport: Boolean? = null
 
-    // Before and after install, the same record holds the current foreground attempt.
+    // Holds CREATED and FOREGROUND for the current foreground attempt, before and after install.
+    // Shared with the pre-install cache so there is only one copy.
     private val pendingEvents = StartupLifecycleContext()
 
-    // The ten event history is only reported when background session creation is allowed.
+    // The ten event history (max cache size) is only reported when background session creation is allowed.
     private val preInstallEvents = PreInstallLifecycleCache(pendingEvents)
 
     override fun onAttach(context: Context) {
@@ -159,6 +166,7 @@ internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<Applic
         }
 
         val session = sessionManager.currentStartupSession()
+        // No session yet: hold the event and emit it once a session is created.
         if (session == null) {
             pendingEvents.hold(applicationLifecycleData)
             // The session manager may have created a session between our read and this write.
@@ -187,6 +195,7 @@ internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<Applic
             .setAttribute(GlobalRumConstants.LOG_EVENT_NAME_KEY, RumConstants.APP_LIFECYCLE_LOG_NAME)
             .setAttribute(GlobalRumConstants.COMPONENT_KEY, RumConstants.COMPONENT_APP_LIFECYCLE)
             .setAttribute(GlobalRumConstants.APP_STATE_KEY, applicationLifecycleData.appState.attributeValue)
+        // Mark the log so the exporter keeps this session instead of the current one.
         session?.let {
             builder.setAttribute(SdkAssignedSession.LIFECYCLE_LOG_KEY, true)
             builder.setAttribute(SESSION_ID_KEY, it.id)

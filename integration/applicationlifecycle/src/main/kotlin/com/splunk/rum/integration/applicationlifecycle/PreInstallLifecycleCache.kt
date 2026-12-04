@@ -18,7 +18,7 @@ package com.splunk.rum.integration.applicationlifecycle
 
 import com.splunk.rum.integration.applicationlifecycle.model.ApplicationLifecycleData
 
-/** Saves the first ten events and keeps the latest foreground attempt separately. */
+/** Saves the first ten events (max cache size) and keeps the latest foreground attempt separately. */
 internal class PreInstallLifecycleCache(private val pendingEvents: StartupLifecycleContext) {
 
     private val events = mutableListOf<ApplicationLifecycleData>()

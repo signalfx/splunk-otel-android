@@ -41,8 +41,9 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider
 import java.util.concurrent.TimeUnit
 
 /**
- * Caches App Start events until SDK install. With background session creation off,
- * only the current foreground attempt can use the session captured for startup.
+ * Reports App Start spans. Starts that happen before SDK install are cached and reported in
+ * [onPostInstall]. With background session creation off, each App Start uses the session of the
+ * foreground attempt it happened in, and starts from earlier attempts are dropped.
  * The first reported App Start can include the install span if both share a session,
  * or if the install had no session and overlapped App Start.
  */
@@ -56,19 +57,22 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
 
     private val lock = Any()
 
+    // App Starts reported before install completes.
     private val cache: MutableList<CachedStart> = mutableListOf()
 
     // Keep the session from foreground entry until the first frame is reported.
     private val startupSession = StartupSessionContext()
 
-    // Track attempts before install, when we don't know which mode to use.
+    // Counts foreground attempts so cached starts can be matched to theirs. Counted in both
+    // modes because the mode isn't known until install.
     private var foregroundAttempt = 0L
 
     // The effective setting is available in onInstall.
     @Volatile
     private var foregroundAwareMode = false
 
-    // Starts cached before this may need the session found during install.
+    // False until onInstall. Starts cached before then haven't captured a session, so the
+    // latest one can take the session found at install.
     @Volatile
     private var sessionManagerReady = false
 
@@ -148,6 +152,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             cachedEvents.forEachIndexed { index, cached ->
                 val event = cached.data
                 Logger.d(TAG) { "Processing cached event: ${event.name}" }
+                // A start from an earlier foreground attempt can't use the current session.
                 if (foregroundAwareMode && synchronized(lock) { cached.foregroundAttempt != foregroundAttempt }) {
                     return@forEachIndexed
                 }
@@ -273,6 +278,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         appStartTimestamp: Long,
         hadInstallSession: Boolean
     ) {
+        // Install timing is recorded when SplunkRum.install finishes. If App Start arrives first, wait for it.
         if (AgentIntegration.installEndElapsed == null) {
             AgentIntegration.onInstallTimingComplete = {
                 emitInstallSpan(appStartSpan, provider, session, appStartTimestamp, hadInstallSession)
