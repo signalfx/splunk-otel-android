@@ -22,6 +22,7 @@ import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.common.logger.Logger
 import com.splunk.rum.common.utils.AppStateObserver
 import com.splunk.rum.common.utils.extensions.forEachFast
@@ -40,9 +41,17 @@ internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<Applic
     private const val TAG = "ApplicationLifecycleModuleIntegration"
     override val observesSessionChanges = true
 
+    private val installLock = Any()
+
+    // Null while waiting for install. False means the module won't report events.
+    @Volatile
     private var canReport: Boolean? = null
-    private val preInstallEvents = PreInstallLifecycleCache()
+
+    // Before and after install, the same record holds the current foreground attempt.
     private val pendingEvents = StartupLifecycleContext()
+
+    // The ten event history is only reported when background session creation is allowed.
+    private val preInstallEvents = PreInstallLifecycleCache(pendingEvents)
 
     override fun onAttach(context: Context) {
         Logger.d(TAG, "onAttach() called")
@@ -57,17 +66,29 @@ internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<Applic
     ) {
         Logger.d(TAG, "onInstall()")
 
-        if (moduleConfiguration.isEnabled) {
-            Logger.d(TAG, "Module is enabled. Reporting events.")
-            canReport = true
-            // A previous skipped install may have removed the listener.
-            registerAppStateListener()
-            preInstallEvents.eventsToReport(sessionManager.allowBackgroundSessionCreation).forEachFast(::reportEvent)
-        } else {
+        if (!moduleConfiguration.isEnabled) {
             disableAndRemoveListener()
+            return
         }
 
-        preInstallEvents.clear()
+        val allowBackgroundSessionCreation = sessionManager.allowBackgroundSessionCreation
+        val earlyEvents = synchronized(installLock) {
+            // Keep the pending foreground events across install when waiting for a session.
+            val events = if (allowBackgroundSessionCreation) {
+                pendingEvents.clear()
+                preInstallEvents.takeHistory()
+            } else {
+                preInstallEvents.clearHistory()
+                emptyList()
+            }
+            canReport = true
+            events
+        }
+        registerAppStateListener()
+        earlyEvents.forEachFast(::reportEvent)
+        if (!allowBackgroundSessionCreation) {
+            sessionManager.currentStartupSession()?.let(::emitPendingEvents)
+        }
     }
 
     private fun registerAppStateListener() {
@@ -87,16 +108,19 @@ internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<Applic
     }
 
     private fun removeListenerAndClearCache() {
-        canReport = false
         AppStateObserver.listeners.removeAll { it === appStateListener }
-        preInstallEvents.clear()
-        pendingEvents.clear()
+        synchronized(installLock) {
+            canReport = false
+            preInstallEvents.clearHistory()
+            pendingEvents.clear()
+        }
     }
 
     internal val appStateListenerReference: AppStateObserver.Listener get() = appStateListener
 
-    override fun onSessionChange(sessionId: String) {
-        if (canReport == true && !sessionManager.allowBackgroundSessionCreation) emitPendingEvents(sessionId)
+    override fun onSessionChange(session: SdkAssignedSession) {
+        // Only foreground-aware mode holds events for a new session.
+        if (canReport == true && !sessionManager.allowBackgroundSessionCreation) emitPendingEvents(session)
     }
 
     private val appStateListener = object : AppStateObserver.Listener {
@@ -114,49 +138,47 @@ internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<Applic
         }
 
         override fun onAppClosed() {
-            preInstallEvents.markAppClosed()
             pendingEvents.clear()
         }
     }
 
     internal fun reportEvent(applicationLifecycleData: ApplicationLifecycleData) {
-        if (canReport == false) return
-
-        val logger = SplunkOpenTelemetrySdk.instance?.sdkLoggerProvider
-
-        if (logger == null || canReport == null) {
-            preInstallEvents.add(applicationLifecycleData)
-            return
+        val logger = synchronized(installLock) {
+            if (canReport == false) return
+            val provider = SplunkOpenTelemetrySdk.instance?.sdkLoggerProvider
+            if (provider == null || canReport == null) {
+                preInstallEvents.add(applicationLifecycleData)
+                return
+            }
+            provider
         }
 
         if (sessionManager.allowBackgroundSessionCreation) {
-            emitEvent(applicationLifecycleData, logger, null, null)
+            emitEvent(applicationLifecycleData, logger, null)
             return
         }
 
-        val sessionId = sessionManager.sessionId
-        if (sessionId == null) {
+        val session = sessionManager.currentStartupSession()
+        if (session == null) {
             pendingEvents.hold(applicationLifecycleData)
             // The session manager may have created a session between our read and this write.
-            sessionManager.sessionId?.let(::emitPendingEvents)
+            sessionManager.currentStartupSession()?.let(::emitPendingEvents)
             return
         }
 
-        emitPendingEvents(sessionId)
-        emitEvent(applicationLifecycleData, logger, sessionId, sessionManager.previousSessionId)
+        emitPendingEvents(session)
+        emitEvent(applicationLifecycleData, logger, session)
     }
 
-    private fun emitPendingEvents(sessionId: String) {
+    private fun emitPendingEvents(session: SdkAssignedSession) {
         val logger = SplunkOpenTelemetrySdk.instance?.sdkLoggerProvider ?: return
-        val previousId = sessionManager.previousSessionId
-        pendingEvents.take().forEachFast { emitEvent(it, logger, sessionId, previousId) }
+        pendingEvents.take().forEachFast { emitEvent(it, logger, session) }
     }
 
     private fun emitEvent(
         applicationLifecycleData: ApplicationLifecycleData,
         logger: SdkLoggerProvider,
-        sessionId: String?,
-        previousSessionId: String?
+        session: SdkAssignedSession?
     ) {
         Logger.d(TAG) { "Creating log for app lifecycle event: $applicationLifecycleData" }
         val builder = logger.get(GlobalRumConstants.RUM_TRACER_NAME)
@@ -165,8 +187,11 @@ internal object ApplicationLifecycleModuleIntegration : ModuleIntegration<Applic
             .setAttribute(GlobalRumConstants.LOG_EVENT_NAME_KEY, RumConstants.APP_LIFECYCLE_LOG_NAME)
             .setAttribute(GlobalRumConstants.COMPONENT_KEY, RumConstants.COMPONENT_APP_LIFECYCLE)
             .setAttribute(GlobalRumConstants.APP_STATE_KEY, applicationLifecycleData.appState.attributeValue)
-        sessionId?.let { builder.setAttribute(SESSION_ID_KEY, it) }
-        previousSessionId?.let { builder.setAttribute(PREVIOUS_SESSION_ID_KEY, it) }
+        session?.let {
+            builder.setAttribute(SdkAssignedSession.LIFECYCLE_LOG_KEY, true)
+            builder.setAttribute(SESSION_ID_KEY, it.id)
+            it.previousId?.let { previousId -> builder.setAttribute(PREVIOUS_SESSION_ID_KEY, previousId) }
+        }
         builder.emit()
     }
 

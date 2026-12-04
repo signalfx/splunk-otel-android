@@ -23,6 +23,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.common.utils.AppStateObserver
 import com.splunk.rum.integration.agent.internal.AgentIntegration
 import com.splunk.rum.integration.agent.internal.processor.SessionIdSpanProcessor
@@ -57,9 +58,7 @@ import org.junit.runner.RunWith
  * the direct detector seeding in NavigationTrackingInstrumentedTest while exercising the real
  * startup listener, deferred cache, module installation, OpenTelemetry SDK, and span exporter.
  *
- * The whole sequence runs in a single test because startup tracking maintains process-wide state:
- * the install span is reported at most once per process, so a second test method would assert
- * against a startup module that has already reported.
+ * Each test resets the startup state because the install span is reported once per process.
  */
 @RunWith(AndroidJUnit4::class)
 class StartupTrackingInstrumentedTest {
@@ -82,9 +81,21 @@ class StartupTrackingInstrumentedTest {
     private lateinit var tracerProvider: SdkTracerProvider
 
     private val sessionManager = object : ISplunkSessionManager {
-        override val allowBackgroundSessionCreation = false
+        override var allowBackgroundSessionCreation = false
+        var idOnInstall: String? = "session-A"
+        override var sessionIdAtInstall: String? = null
+        override fun peekSessionId(): String? = currentId
         var currentId: String? = null
-        override val sessionId: String? get() = currentId
+        var rotateOnNextSessionRead = false
+        override val sessionId: String?
+            get() {
+                if (rotateOnNextSessionRead) {
+                    rotateOnNextSessionRead = false
+                    previousSessionId = currentId
+                    currentId = "session-B"
+                }
+                return currentId
+            }
         override val sessionStart: Long? get() = if (currentId == null) null else 1L
         override val sessionLastActivity: Long? get() = if (currentId == null) null else 1L
         override val sessionSnapshot: SessionSnapshot?
@@ -92,9 +103,14 @@ class StartupTrackingInstrumentedTest {
         override var previousSessionId: String? = null
         override val sessionListeners = mutableSetOf<SplunkSessionManager.SessionListener>()
         override fun install(application: Application) {
-            // A started Activity was already observed before this late SDK install.
-            currentId = "session-A"
-            sessionListeners.forEach { it.onSessionChanged("session-A", System.currentTimeMillis()) }
+            sessionIdAtInstall = idOnInstall
+            currentId = idOnInstall
+            idOnInstall?.let(::notifySessionChanged)
+        }
+
+        fun notifySessionChanged(id: String) {
+            val session = SdkAssignedSession(id, previousSessionId)
+            sessionListeners.forEach { it.onSessionChanged(session, System.currentTimeMillis()) }
         }
         override fun trackSessionActivity() = Unit
         override fun reset() = Unit
@@ -103,6 +119,7 @@ class StartupTrackingInstrumentedTest {
 
     @Before
     fun setUp() {
+        resetStartupState()
         exportedSpans.clear()
         tracerProvider = SdkTracerProvider.builder()
             .addSpanProcessor(SessionIdSpanProcessor(sessionManager))
@@ -121,6 +138,7 @@ class StartupTrackingInstrumentedTest {
         AgentIntegration.installEndElapsed = null
         AgentIntegration.onInstallTimingComplete = null
         tracerProvider.shutdown().join(5, TimeUnit.SECONDS)
+        sessionManager.sessionListeners.clear()
     }
 
     @Test
@@ -138,14 +156,7 @@ class StartupTrackingInstrumentedTest {
 
         assertTrue("Cold start should be deferred until agent installation", appStartSpans().isEmpty())
 
-        val application = instrumentation.targetContext.applicationContext as Application
-        AgentIntegration.instance.install(
-            application,
-            SplunkOpenTelemetrySdk.instance!!,
-            sessionManager,
-            listOf(StartupModuleConfiguration()),
-            Attributes.empty()
-        )
+        installAgent()
 
         waitForIdle()
 
@@ -165,7 +176,7 @@ class StartupTrackingInstrumentedTest {
 
         sessionManager.currentId = "session-B"
         sessionManager.previousSessionId = "session-A"
-        sessionManager.sessionListeners.forEach { it.onSessionChanged("session-B", System.currentTimeMillis()) }
+        sessionManager.notifySessionChanged("session-B")
 
         completeInstallTiming(installEndElapsed)
         waitForIdle()
@@ -206,16 +217,13 @@ class StartupTrackingInstrumentedTest {
             "Install span should have per-module events",
             installSpan.events.isNotEmpty()
         )
-        assertTrue(
-            installSpan.attributes.get(RumConstants.APP_START_CONFIG_SETTINGS_KEY)
-                ?.contains("allowBackgroundSessionCreation:false") == true
-        )
+        assertTrue("session.allowBackgroundSessionCreation:false" in installSpan.configSettings())
 
         AppStateObserver.listeners.forEach { it.onAppBackgrounded() }
         AppStateObserver.listeners.forEach { it.onAppForegrounded() }
         sessionManager.currentId = "session-C"
         sessionManager.previousSessionId = "session-B"
-        sessionManager.sessionListeners.forEach { it.onSessionChanged("session-C", System.currentTimeMillis()) }
+        sessionManager.notifySessionChanged("session-C")
         reportHotStart()
         waitForIdle()
 
@@ -237,7 +245,7 @@ class StartupTrackingInstrumentedTest {
 
         AppStateObserver.listeners.forEach { it.onAppForegrounded() }
         sessionManager.currentId = "session-D"
-        sessionManager.sessionListeners.forEach { it.onSessionChanged("session-D", System.currentTimeMillis()) }
+        sessionManager.notifySessionChanged("session-D")
         reportWarmStart()
         waitForIdle()
 
@@ -249,6 +257,140 @@ class StartupTrackingInstrumentedTest {
         assertEquals("Install span should still only be reported once after hot start", 1, installSpans().size)
     }
 
+    @Test
+    fun coldStartKeepsAnOverlappingSessionlessInstall() {
+        val coldStartEnd = System.currentTimeMillis()
+        val installStartElapsed = android.os.SystemClock.elapsedRealtime() - 100
+        AgentIntegration.installStartTimestamp = coldStartEnd - START_DURATION_MILLIS
+        AgentIntegration.installStartElapsed = installStartElapsed
+        AgentIntegration.installEndElapsed = installStartElapsed + 50
+        sessionManager.idOnInstall = null
+
+        installAgent()
+        foregroundWithSession("session-A")
+        reportColdStart(coldStartEnd)
+
+        val start = appStartSpans().single()
+        val install = installSpans().single()
+        assertEquals("session-A", start.attributes.get(SESSION_ID_KEY))
+        assertEquals("session-A", install.attributes.get(SESSION_ID_KEY))
+        assertEquals(start.spanId, install.parentSpanId)
+    }
+
+    @Test
+    fun delayedForegroundDoesNotReportAnEarlierSessionlessInstall() {
+        sessionManager.idOnInstall = null
+        recordEarlierInstallTiming()
+        installAgent()
+        foregroundWithSession("session-B")
+        reportWarmStart()
+
+        assertEquals("session-B", appStartSpans().single().attributes.get(SESSION_ID_KEY))
+        assertTrue(installSpans().isEmpty())
+    }
+
+    @Test
+    fun installFromAnotherSessionDoesNotFollowAppStart() {
+        recordEarlierInstallTiming()
+        installAgent()
+        AppStateObserver.listeners.forEach { it.onAppBackgrounded() }
+        foregroundWithSession("session-B")
+        reportWarmStart()
+
+        assertEquals("session-B", appStartSpans().single().attributes.get(SESSION_ID_KEY))
+        assertTrue(installSpans().isEmpty())
+    }
+
+    @Test
+    fun backgroundEnabledModeKeepsInstallSpanInItsOriginalSession() {
+        sessionManager.allowBackgroundSessionCreation = true
+        recordEarlierInstallTiming()
+        installAgent()
+        reportWarmStart()
+
+        assertEquals("session-A", appStartSpans().single().attributes.get(SESSION_ID_KEY))
+        val install = installSpans().single()
+        assertEquals("session-A", install.attributes.get(SESSION_ID_KEY))
+        assertTrue("session.allowBackgroundSessionCreation:true" in install.configSettings())
+    }
+
+    @Test
+    fun backgroundEnabledModeSkipsInstallAfterSessionRotation() {
+        sessionManager.allowBackgroundSessionCreation = true
+        recordEarlierInstallTiming()
+        installAgent()
+        sessionManager.currentId = "session-B"
+        reportWarmStart()
+
+        assertEquals("session-B", appStartSpans().single().attributes.get(SESSION_ID_KEY))
+        assertTrue(installSpans().isEmpty())
+    }
+
+    @Test
+    fun backgroundEnabledModeSkipsInstallWhenAppStartRotatesSession() {
+        sessionManager.allowBackgroundSessionCreation = true
+        recordEarlierInstallTiming()
+        installAgent()
+        sessionManager.rotateOnNextSessionRead = true
+        reportWarmStart()
+
+        assertEquals("session-B", appStartSpans().single().attributes.get(SESSION_ID_KEY))
+        assertTrue(installSpans().isEmpty())
+    }
+
+    @Test
+    fun cachedStartFromAnEarlierForegroundDoesNotTakeTheNewSession() {
+        recordEarlierInstallTiming()
+        reportColdStart()
+        AppStateObserver.listeners.forEach { it.onAppBackgrounded() }
+        AppStateObserver.listeners.forEach { it.onAppForegrounded() }
+        installAgent()
+        reportHotStart()
+
+        val start = appStartSpans().single()
+        assertEquals(RumConstants.APP_START_TYPE_HOT, start.startType())
+        assertEquals("session-A", start.attributes.get(SESSION_ID_KEY))
+    }
+
+    private fun installAgent() {
+        val application = instrumentation.targetContext.applicationContext as Application
+        AgentIntegration.instance.install(
+            application,
+            SplunkOpenTelemetrySdk.instance!!,
+            sessionManager,
+            listOf(StartupModuleConfiguration()),
+            Attributes.empty()
+        )
+    }
+
+    private fun foregroundWithSession(id: String) {
+        sessionManager.currentId = id
+        AppStateObserver.listeners.forEach { it.onAppForegrounded() }
+        sessionManager.notifySessionChanged(id)
+    }
+
+    private fun recordEarlierInstallTiming() {
+        val installStartElapsed = android.os.SystemClock.elapsedRealtime() - 1_000
+        AgentIntegration.installStartTimestamp = System.currentTimeMillis() - 1_000
+        AgentIntegration.installStartElapsed = installStartElapsed
+        AgentIntegration.installEndElapsed = installStartElapsed + 100
+    }
+
+    private fun resetStartupState() {
+        val module = StartupModuleIntegration
+        val fields = mapOf(
+            "isInitializationReported" to false,
+            "isInstallComplete" to false,
+            "sessionManagerReady" to false,
+            "foregroundAwareMode" to false,
+            "startupSession" to StartupSessionContext()
+        )
+        for ((name, value) in fields) {
+            module.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(module, value)
+        }
+        AgentIntegration.modules.clear()
+    }
+
     /** Mirrors the tail of [com.splunk.rum.integration.agent.api.SplunkRum.install]. */
     private fun completeInstallTiming(installEndElapsed: Long) {
         AgentIntegration.installEndElapsed = installEndElapsed
@@ -256,8 +398,7 @@ class StartupTrackingInstrumentedTest {
         AgentIntegration.onInstallTimingComplete = null
     }
 
-    private fun reportColdStart() {
-        val endTimestamp = System.currentTimeMillis()
+    private fun reportColdStart(endTimestamp: Long = System.currentTimeMillis()) {
         val startTimestamp = endTimestamp - START_DURATION_MILLIS
         ApplicationStartupTimekeeper.listeners.forEach {
             it.onColdStarted(startTimestamp, endTimestamp, START_DURATION_MILLIS)
@@ -296,6 +437,11 @@ class StartupTrackingInstrumentedTest {
     }
 
     private fun SpanData.startType(): String? = attributes.get(RumConstants.APP_START_TYPE_KEY)
+
+    private fun SpanData.configSettings(): List<String> = attributes.get(RumConstants.APP_START_CONFIG_SETTINGS_KEY)
+        ?.removeSurrounding("[", "]")
+        ?.split(",")
+        .orEmpty()
 
     private companion object {
         const val START_DURATION_MILLIS = 100L

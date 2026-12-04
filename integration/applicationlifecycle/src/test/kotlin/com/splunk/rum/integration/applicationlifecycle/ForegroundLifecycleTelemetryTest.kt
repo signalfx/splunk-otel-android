@@ -21,6 +21,7 @@ import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.APP_STATE_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.common.utils.AppStateObserver
 import com.splunk.rum.integration.agent.internal.AgentIntegration
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
@@ -54,6 +55,14 @@ class ForegroundLifecycleTelemetryTest {
         override val allowBackgroundSessionCreation = false
         var currentId: String? = null
         var predecessorId: String? = null
+        var beforeStartupSessionRead: (() -> Unit)? = null
+
+        override fun currentStartupSession(): SdkAssignedSession? {
+            val callback = beforeStartupSessionRead
+            beforeStartupSessionRead = null
+            callback?.invoke()
+            return super.currentStartupSession()
+        }
         override val sessionId: String? get() = currentId
         override val sessionStart: Long? get() = null
         override val sessionLastActivity: Long? get() = null
@@ -68,14 +77,16 @@ class ForegroundLifecycleTelemetryTest {
 
     @After
     fun tearDown() {
+        SplunkOpenTelemetrySdk.instance?.sdkLoggerProvider?.shutdown()
+            ?.join(5, TimeUnit.SECONDS)
         SplunkOpenTelemetrySdk.instance = null
+        AgentIntegration.modules.clear()
         AppStateObserver.detach()
         AppStateObserver.listeners.clear()
         ApplicationLifecycleModuleIntegration.disableAndRemoveListener()
     }
 
-    @Test
-    fun `early lifecycle events keep their timestamps and foreground session`() {
+    private fun installWithEarlyEvents() {
         val exporter = object : LogRecordExporter {
             override fun export(logs: MutableCollection<LogRecordData>): CompletableResultCode {
                 exported.addAll(logs)
@@ -92,7 +103,12 @@ class ForegroundLifecycleTelemetryTest {
         SplunkOpenTelemetrySdk.instance = sdk
 
         val application: Application = RuntimeEnvironment.getApplication()
+        // Other tests can leave the singleton disabled. Start before SDK install.
+        val module = ApplicationLifecycleModuleIntegration
+        module.javaClass.getDeclaredField("canReport").apply { isAccessible = true }.set(module, null)
         ApplicationLifecycleModuleIntegration.attach(application)
+        ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(1_000L, AppState.CREATED))
+        ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(2_000L, AppState.FOREGROUND))
         AgentIntegration.obtainInstance(application).install(
             application,
             sdk,
@@ -100,13 +116,30 @@ class ForegroundLifecycleTelemetryTest {
             listOf(ApplicationLifecycleModuleConfiguration()),
             Attributes.empty()
         )
+    }
 
-        ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(1_000L, AppState.CREATED))
-        ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(2_000L, AppState.FOREGROUND))
+    @Test
+    fun `install and session callback only report early events once`() {
+        manager.beforeStartupSessionRead = {
+            manager.currentId = "A"
+            manager.sessionListeners.forEach { it.onSessionChanged(SdkAssignedSession("A", null), 3_000L) }
+        }
+
+        installWithEarlyEvents()
+
+        assertEquals(listOf("A", "A"), exported.map { it.attributes.get(SESSION_ID_KEY) })
+        assertEquals(listOf(1_000L, 2_000L), exported.map { TimeUnit.NANOSECONDS.toMillis(it.timestampEpochNanos) })
+        assertEquals(listOf("created", "foreground"), exported.map { it.attributes.get(APP_STATE_KEY) })
+    }
+
+    @Test
+    fun `early lifecycle events keep their timestamps and foreground session`() {
+        installWithEarlyEvents()
         assertTrue(exported.isEmpty())
 
         manager.currentId = "A"
-        manager.sessionListeners.forEach { it.onSessionChanged("A", 3_000L) }
+        manager.predecessorId = "newer-manager-state"
+        manager.sessionListeners.forEach { it.onSessionChanged(SdkAssignedSession("A", null), 3_000L) }
 
         assertEquals(listOf("A", "A"), exported.map { it.attributes.get(SESSION_ID_KEY) })
         assertEquals(listOf(1_000L, 2_000L), exported.map { TimeUnit.NANOSECONDS.toMillis(it.timestampEpochNanos) })
@@ -123,7 +156,7 @@ class ForegroundLifecycleTelemetryTest {
         ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(4_000L, AppState.CREATED))
         ApplicationLifecycleModuleIntegration.appStateListenerReference.onAppClosed()
         manager.currentId = "B"
-        manager.sessionListeners.forEach { it.onSessionChanged("B", 5_000L) }
+        manager.sessionListeners.forEach { it.onSessionChanged(SdkAssignedSession("B", null), 5_000L) }
         assertEquals(3, exported.size)
 
         manager.currentId = null
@@ -132,7 +165,7 @@ class ForegroundLifecycleTelemetryTest {
         ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(8_000L, AppState.BACKGROUND))
         manager.currentId = "C"
         manager.predecessorId = null
-        manager.sessionListeners.forEach { it.onSessionChanged("C", 9_000L) }
+        manager.sessionListeners.forEach { it.onSessionChanged(SdkAssignedSession("C", null), 9_000L) }
         assertEquals(3, exported.size)
 
         ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(10_000L, AppState.FOREGROUND))
@@ -140,7 +173,5 @@ class ForegroundLifecycleTelemetryTest {
         assertEquals("C", exported.last().attributes.get(SESSION_ID_KEY))
         assertEquals("foreground", exported.last().attributes.get(APP_STATE_KEY))
         assertEquals(10_000L, TimeUnit.NANOSECONDS.toMillis(exported.last().timestampEpochNanos))
-
-        provider.shutdown().join(5, TimeUnit.SECONDS)
     }
 }

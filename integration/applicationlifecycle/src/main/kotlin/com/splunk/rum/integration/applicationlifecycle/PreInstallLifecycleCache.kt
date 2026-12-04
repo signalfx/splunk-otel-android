@@ -18,28 +18,20 @@ package com.splunk.rum.integration.applicationlifecycle
 
 import com.splunk.rum.integration.applicationlifecycle.model.ApplicationLifecycleData
 
-/** Keeps pre-install events for background coverage and the latest foreground attempt. */
-internal class PreInstallLifecycleCache {
+/** Saves the first ten events and keeps the latest foreground attempt separately. */
+internal class PreInstallLifecycleCache(private val pendingEvents: StartupLifecycleContext) {
 
     private val events = mutableListOf<ApplicationLifecycleData>()
-    private val foregroundEvents = StartupLifecycleContext()
 
     fun add(event: ApplicationLifecycleData) {
-        foregroundEvents.hold(event)
+        pendingEvents.hold(event)
         if (events.size < MAX_CACHE_SIZE) events += event
     }
 
-    fun markAppClosed() {
-        foregroundEvents.clear()
-    }
+    fun takeHistory(): List<ApplicationLifecycleData> = events.toList().also { clearHistory() }
 
-    /** Returns the pending CREATED and FOREGROUND events even if the ten event cache is full. */
-    fun eventsToReport(allowBackgroundSessionCreation: Boolean): List<ApplicationLifecycleData> =
-        if (allowBackgroundSessionCreation) events.toList() else foregroundEvents.take()
-
-    fun clear() {
+    fun clearHistory() {
         events.clear()
-        foregroundEvents.clear()
     }
 
     private companion object {

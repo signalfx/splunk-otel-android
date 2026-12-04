@@ -16,6 +16,9 @@
 
 package com.splunk.rum.integration.agent.internal.processor
 
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.context.Context
@@ -28,6 +31,11 @@ class GlobalAttributeSpanProcessor(private val globalAttributes: Attributes) : S
     override fun onStart(parentContext: Context, span: ReadWriteSpan) {
         globalAttributes.forEach { key, value ->
             if (key.key.startsWith(INTERNAL_ATTRIBUTE_PREFIX)) {
+                return@forEach
+            }
+            if ((key == SESSION_ID_KEY || key == PREVIOUS_SESSION_ID_KEY) &&
+                parentContext.get(SdkAssignedSession.CONTEXT_KEY) != null
+            ) {
                 return@forEach
             }
 

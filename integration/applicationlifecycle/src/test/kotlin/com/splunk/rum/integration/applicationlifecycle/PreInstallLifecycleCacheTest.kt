@@ -25,29 +25,31 @@ class PreInstallLifecycleCacheTest {
 
     @Test
     fun `closed Activity events do not attach to the next foreground session`() {
-        val cache = PreInstallLifecycleCache()
+        val pendingEvents = StartupLifecycleContext()
+        val cache = PreInstallLifecycleCache(pendingEvents)
         val abandoned = ApplicationLifecycleData(100L, AppState.CREATED)
         val created = ApplicationLifecycleData(1_000L, AppState.CREATED)
         val foreground = ApplicationLifecycleData(2_000L, AppState.FOREGROUND)
 
         cache.add(abandoned)
-        cache.markAppClosed()
+        pendingEvents.clear()
         cache.add(created)
         cache.add(foreground)
 
         assertEquals(
             listOf(created, foreground),
-            cache.eventsToReport(allowBackgroundSessionCreation = false)
+            pendingEvents.take()
         )
         assertEquals(
             listOf(abandoned, created, foreground),
-            cache.eventsToReport(allowBackgroundSessionCreation = true)
+            cache.takeHistory()
         )
     }
 
     @Test
     fun `full event cache cannot hide the next foreground attempt`() {
-        val cache = PreInstallLifecycleCache()
+        val pendingEvents = StartupLifecycleContext()
+        val cache = PreInstallLifecycleCache(pendingEvents)
         val earlierEvents = mutableListOf<ApplicationLifecycleData>()
         repeat(5) { attempt ->
             val created = ApplicationLifecycleData(attempt * 2L, AppState.CREATED)
@@ -56,7 +58,7 @@ class PreInstallLifecycleCacheTest {
             cache.add(foreground)
             earlierEvents += created
             earlierEvents += foreground
-            cache.markAppClosed()
+            pendingEvents.clear()
         }
 
         val created = ApplicationLifecycleData(100L, AppState.CREATED)
@@ -64,13 +66,14 @@ class PreInstallLifecycleCacheTest {
         cache.add(created)
         cache.add(foreground)
 
-        assertEquals(listOf(created, foreground), cache.eventsToReport(allowBackgroundSessionCreation = false))
-        assertEquals(earlierEvents, cache.eventsToReport(allowBackgroundSessionCreation = true))
+        assertEquals(listOf(created, foreground), pendingEvents.take())
+        assertEquals(earlierEvents, cache.takeHistory())
     }
 
     @Test
     fun `backgrounding without closing discards the old foreground attempt`() {
-        val cache = PreInstallLifecycleCache()
+        val pendingEvents = StartupLifecycleContext()
+        val cache = PreInstallLifecycleCache(pendingEvents)
         val created = ApplicationLifecycleData(1_000L, AppState.CREATED)
         val foreground = ApplicationLifecycleData(2_000L, AppState.FOREGROUND)
         val background = ApplicationLifecycleData(3_000L, AppState.BACKGROUND)
@@ -79,7 +82,7 @@ class PreInstallLifecycleCacheTest {
         cache.add(foreground)
         cache.add(background)
 
-        assertEquals(emptyList<ApplicationLifecycleData>(), cache.eventsToReport(false))
-        assertEquals(listOf(created, foreground, background), cache.eventsToReport(true))
+        assertEquals(emptyList<ApplicationLifecycleData>(), pendingEvents.take())
+        assertEquals(listOf(created, foreground, background), cache.takeHistory())
     }
 }

@@ -18,6 +18,7 @@ package com.splunk.rum.integration.agent.internal.session
 
 import android.app.Application
 import androidx.annotation.VisibleForTesting
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.agent.common.storage.SessionId as SessionIdStorageData
 import com.splunk.rum.common.utils.AppStateObserver
@@ -36,15 +37,18 @@ interface ISplunkSessionManager {
     val sessionSnapshot: SessionSnapshot?
     val previousSessionId: String?
     val sessionListeners: MutableSet<SessionListener>
+    val sessionIdAtInstall: String? get() = null
 
     fun install(application: Application)
+    fun peekSessionId(): String? = null
+    fun currentStartupSession(): SdkAssignedSession? = sessionId?.let { SdkAssignedSession(it, previousSessionId) }
     fun trackSessionActivity()
     fun reset()
     fun sessionId(timestamp: Long): String?
 }
 
 object NoOpSplunkSessionManager : ISplunkSessionManager {
-    override val allowBackgroundSessionCreation = false
+    override val allowBackgroundSessionCreation = true
     override val sessionId: String? = null
     override val sessionSnapshot: SessionSnapshot? = null
     override val previousSessionId: String? = null
@@ -100,6 +104,17 @@ class SplunkSessionManager internal constructor(
 
     override val sessionListeners: MutableSet<SessionListener> = HashSet()
 
+    @Volatile
+    override var sessionIdAtInstall: String? = null
+        private set
+
+    // Startup eligibility needs the stored ID without triggering rollover.
+    @Synchronized
+    override fun peekSessionId(): String? = agentStorage.readSessionId()
+
+    @Synchronized
+    override fun currentStartupSession(): SdkAssignedSession? = super.currentStartupSession()
+
     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
     internal var sessionBackgroundTimeout: Long = DEFAULT_SESSION_BACKGROUND_TIMEOUT
 
@@ -107,15 +122,13 @@ class SplunkSessionManager internal constructor(
     internal var maxSessionLength: Long = DEFAULT_SESSION_LENGTH
 
     override fun install(application: Application) {
-        if (allowBackgroundSessionCreation) {
-            createNewSessionIfNeeded()
-        }
+        sessionIdAtInstall = if (allowBackgroundSessionCreation) createNewSessionIfNeeded() else null
         appStateObserver.listeners.add(AppStateObserverListener())
         appStateObserver.attach(application)
 
         // An Activity may have started before this manager installed its listener.
         if (!allowBackgroundSessionCreation && appStateObserver.hasStartedActivity) {
-            enterForeground()
+            sessionIdAtInstall = enterForeground()
         }
     }
 
@@ -191,7 +204,8 @@ class SplunkSessionManager internal constructor(
         onSessionCreated(newSessionId, previousSessionId, now)
         sessionIds.add(SessionIdStorageData(newSessionId, now))
         agentStorage.writeSessionIds(sessionIds)
-        sessionListeners.forEachFast { it.onSessionChanged(newSessionId, now) }
+        val session = SdkAssignedSession(newSessionId, savedSessionId)
+        sessionListeners.forEachFast { it.onSessionChanged(session, now) }
         return newSessionId
     }
 
@@ -224,8 +238,8 @@ class SplunkSessionManager internal constructor(
 
     /** Reuses a valid session or creates one when an Activity starts. */
     @Synchronized
-    private fun enterForeground() {
-        if (!appStateObserver.hasStartedActivity) return
+    private fun enterForeground(): String? {
+        if (!appStateObserver.hasStartedActivity) return null
 
         // Check the deadline before clearing it so an expired session is not reused.
         val currentId = readCurrentSessionId()
@@ -233,17 +247,17 @@ class SplunkSessionManager internal constructor(
         cancelBackgroundGraceWatcher()
         if (currentId != null) {
             clearBackgroundGraceDeadline()
-            return
+            return currentId
         }
 
         cancelSessionLengthWatcher()
         // A session after a gap is separate, only a foreground rotation links to the previous ID.
-        createForegroundSession(previousId = null)
+        return createForegroundSession(previousId = null)
     }
 
     /** Creates a session and schedules rotation at its length limit. */
     @Synchronized
-    private fun createForegroundSession(previousId: String?) {
+    private fun createForegroundSession(previousId: String?): String {
         clearLastSession()
         val timestamp = System.currentTimeMillis()
         val newId = SessionId.generate()
@@ -254,7 +268,9 @@ class SplunkSessionManager internal constructor(
         sessionIds.add(SessionIdStorageData(newId, timestamp))
         agentStorage.writeSessionIds(sessionIds)
         scheduleSessionLengthWatcher(newId, maxSessionLength)
-        sessionListeners.forEachFast { it.onSessionChanged(newId, timestamp) }
+        val session = SdkAssignedSession(newId, previousId)
+        sessionListeners.forEachFast { it.onSessionChanged(session, timestamp) }
+        return newId
     }
 
     private fun scheduleSessionLengthWatcher(sessionId: String, delay: Long) {
@@ -341,6 +357,8 @@ class SplunkSessionManager internal constructor(
 
     interface SessionListener {
         fun onSessionChanged(sessionId: String, timestamp: Long)
+
+        fun onSessionChanged(session: SdkAssignedSession, timestamp: Long) = onSessionChanged(session.id, timestamp)
 
         fun onSessionEnded(timestamp: Long) {}
     }

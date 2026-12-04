@@ -16,23 +16,23 @@
 
 package com.splunk.rum.integration.startup
 
-internal data class StartupSession(val id: String, val previousId: String?)
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 
-/** Holds the session chosen at foreground until the matching App Start finishes. */
+/** Keeps the foreground session until App Start is reported or the app leaves the foreground. */
 internal class StartupSessionContext {
-    private var firstSession: StartupSession? = null
-    private var foregroundSession: StartupSession? = null
+    private var firstSession: SdkAssignedSession? = null
+    private var foregroundSession: SdkAssignedSession? = null
     private var waitingForSession = false
     private var firstStartReported = false
 
     @Synchronized
-    fun onForeground(session: StartupSession?) {
+    fun onForeground(session: SdkAssignedSession?) {
         waitingForSession = session == null
         if (session != null) setForegroundSession(session)
     }
 
     @Synchronized
-    fun onSessionCreated(session: StartupSession) {
+    fun onSessionCreated(session: SdkAssignedSession) {
         if (waitingForSession || (!firstStartReported && firstSession == null)) {
             setForegroundSession(session)
             waitingForSession = false
@@ -40,10 +40,10 @@ internal class StartupSessionContext {
     }
 
     @Synchronized
-    fun sessionForStart(): StartupSession? = if (firstStartReported) foregroundSession else firstSession
+    fun sessionForStart(): SdkAssignedSession? = if (firstStartReported) foregroundSession else firstSession
 
     @Synchronized
-    fun onStartReported(session: StartupSession) {
+    fun onStartReported(session: SdkAssignedSession) {
         firstStartReported = true
         if (firstSession == session) firstSession = null
         if (foregroundSession == session) foregroundSession = null
@@ -56,7 +56,7 @@ internal class StartupSessionContext {
         waitingForSession = false
     }
 
-    private fun setForegroundSession(session: StartupSession) {
+    private fun setForegroundSession(session: SdkAssignedSession) {
         foregroundSession = session
         if (!firstStartReported && firstSession == null) firstSession = session
     }

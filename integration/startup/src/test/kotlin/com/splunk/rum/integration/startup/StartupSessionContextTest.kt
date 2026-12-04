@@ -16,13 +16,10 @@
 
 package com.splunk.rum.integration.startup
 
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import org.junit.runner.RunWith
-
-@RunWith(AndroidJUnit4::class)
 class StartupSessionContextTest {
 
     @Test
@@ -30,35 +27,35 @@ class StartupSessionContextTest {
         val context = StartupSessionContext()
 
         context.onForeground(null)
-        context.onSessionCreated(StartupSession("A", null))
-        context.onSessionCreated(StartupSession("B", "A")) // A rotated before first draw.
+        context.onSessionCreated(SdkAssignedSession("A", null))
+        context.onSessionCreated(SdkAssignedSession("B", "A")) // A rotated before first draw.
 
-        assertEquals(StartupSession("A", null), context.sessionForStart())
-        context.onStartReported(StartupSession("A", null))
+        assertEquals(SdkAssignedSession("A", null), context.sessionForStart())
+        context.onStartReported(SdkAssignedSession("A", null))
         assertNull(context.sessionForStart())
 
-        context.onForeground(StartupSession("B", "A"))
-        assertEquals(StartupSession("B", "A"), context.sessionForStart())
+        context.onForeground(SdkAssignedSession("B", "A"))
+        assertEquals(SdkAssignedSession("B", "A"), context.sessionForStart())
     }
 
     @Test
     fun abandonedAttemptCannotGiveItsSessionToALaterLaunch() {
         val context = StartupSessionContext()
 
-        context.onForeground(StartupSession("A", null))
+        context.onForeground(SdkAssignedSession("A", null))
         context.onBackground()
         assertNull(context.sessionForStart())
 
         context.onForeground(null)
-        context.onSessionCreated(StartupSession("B", null))
-        assertEquals(StartupSession("B", null), context.sessionForStart())
+        context.onSessionCreated(SdkAssignedSession("B", null))
+        assertEquals(SdkAssignedSession("B", null), context.sessionForStart())
     }
 
     @Test
     fun reportingAnEarlierCachedStartKeepsTheLaterForegroundSession() {
         val context = StartupSessionContext()
-        val first = StartupSession("A", null)
-        val second = StartupSession("B", "A")
+        val first = SdkAssignedSession("A", null)
+        val second = SdkAssignedSession("B", "A")
 
         context.onForeground(first)
         context.onBackground()

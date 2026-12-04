@@ -18,14 +18,18 @@ package com.splunk.rum.integration.agent.internal.session
 
 import com.splunk.rum.agent.common.otel.OpenTelemetryInitializer
 import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.APP_LIFECYCLE_EVENT_NAME
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.LOG_EVENT_NAME_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.RUM_TRACER_NAME
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.common.utils.AppStateObserver
 import com.splunk.rum.integration.agent.internal.RumConstants
+import com.splunk.rum.integration.agent.internal.processor.GlobalAttributeSpanProcessor
 import com.splunk.rum.integration.agent.internal.processor.SessionIdSpanProcessor
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.trace.ReadWriteSpan
@@ -99,9 +103,12 @@ class SessionStartConversionTest {
     }
 
     @Test
-    fun `delayed lifecycle log keeps the first session without a predecessor`() = withSdk { sdk, collector ->
+    fun `delayed lifecycle log keeps the first session without a predecessor`() = withSdk(
+        Attributes.of(SESSION_ID_KEY, "custom-session", PREVIOUS_SESSION_ID_KEY, "custom-previous")
+    ) { sdk, collector ->
         sdk.sdkLoggerProvider.get(RUM_TRACER_NAME).logRecordBuilder()
-            .setAttribute(LOG_EVENT_NAME_KEY, "device.app.lifecycle")
+            .setAttribute(LOG_EVENT_NAME_KEY, APP_LIFECYCLE_EVENT_NAME)
+            .setAttribute(SdkAssignedSession.LIFECYCLE_LOG_KEY, true)
             .setAttribute(SESSION_ID_KEY, "session-a")
             .emit()
 
@@ -110,12 +117,14 @@ class SessionStartConversionTest {
         val span = collector.spans.single()
         assertEquals("session-a", span.attributes.get(SESSION_ID_KEY))
         assertNull(span.attributes.get(PREVIOUS_SESSION_ID_KEY))
+        assertNull(span.attributes.get(SdkAssignedSession.LIFECYCLE_LOG_KEY))
     }
 
     @Test
     fun `delayed lifecycle log keeps its captured predecessor`() = withSdk { sdk, collector ->
         sdk.sdkLoggerProvider.get(RUM_TRACER_NAME).logRecordBuilder()
-            .setAttribute(LOG_EVENT_NAME_KEY, "device.app.lifecycle")
+            .setAttribute(LOG_EVENT_NAME_KEY, APP_LIFECYCLE_EVENT_NAME)
+            .setAttribute(SdkAssignedSession.LIFECYCLE_LOG_KEY, true)
             .setAttribute(SESSION_ID_KEY, "session-a")
             .setAttribute(PREVIOUS_SESSION_ID_KEY, "session-before-a")
             .emit()
@@ -137,7 +146,10 @@ class SessionStartConversionTest {
         assertEquals(RUM_TRACER_NAME, span.instrumentationScopeInfo.name)
     }
 
-    private fun withSdk(test: (OpenTelemetrySdk, CollectingSpanProcessor) -> Unit) {
+    private fun withSdk(
+        globalAttributes: Attributes = Attributes.empty(),
+        test: (OpenTelemetrySdk, CollectingSpanProcessor) -> Unit
+    ) {
         val previousSdk = SplunkOpenTelemetrySdk.instance
         val previousListeners = AppStateObserver.listeners.toList()
         val sessionManager = mock(ISplunkSessionManager::class.java)
@@ -151,7 +163,8 @@ class SessionStartConversionTest {
                 RuntimeEnvironment.getApplication(),
                 mock(IAgentStorage::class.java),
                 deferredUntilForeground = true
-            ).addSpanProcessor(SessionIdSpanProcessor(sessionManager))
+            ).addSpanProcessor(GlobalAttributeSpanProcessor(globalAttributes))
+                .addSpanProcessor(SessionIdSpanProcessor(sessionManager))
                 .addSpanProcessor(collector)
                 .build()
             sdk = initializedSdk

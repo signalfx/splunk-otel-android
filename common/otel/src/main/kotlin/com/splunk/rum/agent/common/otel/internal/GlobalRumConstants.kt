@@ -30,6 +30,8 @@ object GlobalRumConstants {
      * Span names.
      */
     const val APP_START_SPAN_NAME = "AppStart"
+    const val APP_START_INSTALL_SPAN_NAME = "SplunkRum.install"
+    const val APP_LIFECYCLE_EVENT_NAME = "device.app.lifecycle"
 
     /**
      * Component values.

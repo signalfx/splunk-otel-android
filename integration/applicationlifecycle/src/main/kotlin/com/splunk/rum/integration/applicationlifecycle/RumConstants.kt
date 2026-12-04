@@ -16,8 +16,9 @@
 
 package com.splunk.rum.integration.applicationlifecycle
 
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 internal object RumConstants {
 
     const val COMPONENT_APP_LIFECYCLE = "app-lifecycle"
-    const val APP_LIFECYCLE_LOG_NAME = "device.app.lifecycle"
+    const val APP_LIFECYCLE_LOG_NAME = GlobalRumConstants.APP_LIFECYCLE_EVENT_NAME
 }

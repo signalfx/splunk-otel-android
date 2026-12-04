@@ -23,6 +23,7 @@ import com.splunk.rum.agent.common.otel.extensions.toInstant
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.common.logger.Logger
 import com.splunk.rum.common.utils.AppStateObserver
 import com.splunk.rum.integration.agent.common.module.ModuleConfiguration
@@ -35,9 +36,16 @@ import com.splunk.rum.startup.ApplicationStartupTimekeeper
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.context.Context as OtelContext
+import io.opentelemetry.sdk.trace.ReadableSpan
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import java.util.concurrent.TimeUnit
 
+/**
+ * Caches App Start events until SDK install. With background session creation off,
+ * only the current foreground attempt can use the session captured for startup.
+ * The first reported App Start can include the install span if both share a session,
+ * or if the install had no session and overlapped App Start.
+ */
 internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfiguration>(
     defaultModuleConfiguration = StartupModuleConfiguration()
 ) {
@@ -49,20 +57,26 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
     private val lock = Any()
 
     private val cache: MutableList<CachedStart> = mutableListOf()
+
+    // Keep the session from foreground entry until the first frame is reported.
     private val startupSession = StartupSessionContext()
 
+    // Track attempts before install, when we don't know which mode to use.
+    private var foregroundAttempt = 0L
+
+    // The effective setting is available in onInstall.
     @Volatile
     private var foregroundAwareMode = false
 
+    // Starts cached before this may need the session found during install.
     @Volatile
     private var sessionManagerReady = false
 
     private var configuredBackgroundCreation = false
 
-    @Volatile
+    // Only the first reported App Start considers attaching install timing.
     private var isInitializationReported = false
 
-    @Volatile
     private var isInstallComplete = false
 
     override fun onAttach(context: Context) {
@@ -82,31 +96,35 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         configuredBackgroundCreation = sessionManager.allowBackgroundSessionCreation
         foregroundAwareMode = !configuredBackgroundCreation
         sessionManagerReady = true
-        if (foregroundAwareMode) currentSession()?.let(startupSession::onForeground)
+        if (foregroundAwareMode) sessionManager.currentStartupSession()?.let(startupSession::onForeground)
     }
 
-    override fun onSessionChange(sessionId: String) {
+    override fun onSessionChange(session: SdkAssignedSession) {
         if (foregroundAwareMode) {
-            startupSession.onSessionCreated(StartupSession(sessionId, sessionManager.previousSessionId))
+            startupSession.onSessionCreated(session)
         }
     }
 
-    private fun currentSession(): StartupSession? =
-        sessionManager.sessionId?.let { StartupSession(it, sessionManager.previousSessionId) }
+    private fun endForegroundAttempt() {
+        synchronized(lock) {
+            foregroundAttempt++
+            startupSession.onBackground()
+        }
+    }
 
     private val appStateListener = object : AppStateObserver.Listener {
         override fun onAppForegrounded() {
             if (foregroundAwareMode) {
-                startupSession.onForeground(if (sessionManagerReady) currentSession() else null)
+                startupSession.onForeground(sessionManager.currentStartupSession())
             }
         }
 
         override fun onAppBackgrounded() {
-            startupSession.onBackground()
+            endForegroundAttempt()
         }
 
         override fun onAppClosed() {
-            startupSession.onBackground()
+            endForegroundAttempt()
         }
     }
 
@@ -124,13 +142,18 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
 
         if (cachedEvents.isNotEmpty()) {
             Logger.d(TAG) { "Processing deferred cache (size: ${cachedEvents.size})" }
+            val attempt = synchronized(lock) { foregroundAttempt }
             val pendingSession = if (foregroundAwareMode) startupSession.sessionForStart() else null
+            val lastInAttempt = cachedEvents.indexOfLast { it.foregroundAttempt == attempt }
             cachedEvents.forEachIndexed { index, cached ->
                 val event = cached.data
                 Logger.d(TAG) { "Processing cached event: ${event.name}" }
-                // Before installation, only the latest start can belong to the pending foreground attempt.
+                if (foregroundAwareMode && synchronized(lock) { cached.foregroundAttempt != foregroundAttempt }) {
+                    return@forEachIndexed
+                }
+                // Only the latest start in this attempt can use the session found at install.
                 val session = cached.session ?: pendingSession.takeIf {
-                    cached.beforeSessionManager && index == cachedEvents.lastIndex
+                    cached.beforeSessionManager && index == lastInAttempt
                 }
                 if (!foregroundAwareMode || session != null) {
                     reportEventInternal(event.startTimestamp, event.endTimestamp, event.name, session)
@@ -171,7 +194,8 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
                 cache += CachedStart(
                     StartupData(startTimestamp, endTimestamp, name),
                     if (foregroundAwareMode) startupSession.sessionForStart() else null,
-                    !sessionManagerReady
+                    !sessionManagerReady,
+                    foregroundAttempt
                 )
                 return
             }
@@ -185,7 +209,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         startTimestamp: Long,
         endTimestamp: Long,
         name: String,
-        cachedSession: StartupSession? = null
+        cachedSession: SdkAssignedSession? = null
     ) {
         val provider = SplunkOpenTelemetrySdk.instance?.sdkTracerProvider
         if (provider == null) {
@@ -213,14 +237,20 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         val builder = provider.get(GlobalRumConstants.RUM_TRACER_NAME)
             .spanBuilder(RumConstants.APP_START_SPAN_NAME)
             .setStartTimestamp(startTimestamp, TimeUnit.MILLISECONDS)
-        assignedSession?.let { session ->
-            builder.setAttribute(SESSION_ID_KEY, session.id)
-            session.previousId?.let { builder.setAttribute(PREVIOUS_SESSION_ID_KEY, it) }
-        }
+        assignedSession?.let { builder.setParent(OtelContext.current().with(SdkAssignedSession.CONTEXT_KEY, it)) }
         val span = builder.startSpan()
 
         if (shouldReportInitialization) {
-            reportInstallSpan(span, provider, assignedSession)
+            val sdkSessionId = assignedSession?.id ?: sessionManager.peekSessionId()
+            val installSessionId = sessionManager.sessionIdAtInstall
+            // App Start still reports when the install span would belong to another session.
+            if (sdkSessionId != null && (installSessionId == null || installSessionId == sdkSessionId)) {
+                val attributes = (span as? ReadableSpan)?.attributes
+                attributes?.get(SESSION_ID_KEY)?.let { id ->
+                    val session = SdkAssignedSession(id, attributes.get(PREVIOUS_SESSION_ID_KEY))
+                    reportInstallSpan(span, provider, session, startTimestamp, installSessionId != null)
+                }
+            }
         }
 
         // Actual screen.name as set by SplunkInternalGlobalAttributeSpanProcessor is overwritten here to set it to
@@ -236,16 +266,30 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         Logger.d(TAG) { "reportEventInternal() - span sent successfully for: $name" }
     }
 
-    private fun reportInstallSpan(appStartSpan: Span, provider: SdkTracerProvider, session: StartupSession?) {
+    private fun reportInstallSpan(
+        appStartSpan: Span,
+        provider: SdkTracerProvider,
+        session: SdkAssignedSession,
+        appStartTimestamp: Long,
+        hadInstallSession: Boolean
+    ) {
         if (AgentIntegration.installEndElapsed == null) {
-            AgentIntegration.onInstallTimingComplete = { emitInstallSpan(appStartSpan, provider, session) }
+            AgentIntegration.onInstallTimingComplete = {
+                emitInstallSpan(appStartSpan, provider, session, appStartTimestamp, hadInstallSession)
+            }
             Logger.d(TAG) { "reportInstallSpan() - installEndElapsed not yet available, deferring" }
             return
         }
-        emitInstallSpan(appStartSpan, provider, session)
+        emitInstallSpan(appStartSpan, provider, session, appStartTimestamp, hadInstallSession)
     }
 
-    private fun emitInstallSpan(appStartSpan: Span, provider: SdkTracerProvider, session: StartupSession?) {
+    private fun emitInstallSpan(
+        appStartSpan: Span,
+        provider: SdkTracerProvider,
+        session: SdkAssignedSession,
+        appStartTimestamp: Long,
+        hadInstallSession: Boolean
+    ) {
         val modules = modules.values
 
         val firstInitialization =
@@ -275,20 +319,19 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
 
         val installEndTimestamp = installStartTimestamp + (installEndElapsed - installStartElapsed)
 
+        // A sessionless install can only be reported if it overlapped App Start.
+        if (!hadInstallSession && installEndTimestamp < appStartTimestamp) return
+
         Logger.d(TAG) {
             "reportInstallSpan() startTimestamp: $installStartTimestamp, " +
                 "endTimestamp: $installEndTimestamp, duration: ${installEndTimestamp - installStartTimestamp}ms"
         }
 
-        val builder = provider.get(GlobalRumConstants.RUM_TRACER_NAME)
+        val installSpan = provider.get(GlobalRumConstants.RUM_TRACER_NAME)
             .spanBuilder(RumConstants.APP_START_INSTALL_SPAN_NAME)
-            .setParent(OtelContext.current().with(appStartSpan))
+            .setParent(OtelContext.current().with(appStartSpan).with(SdkAssignedSession.CONTEXT_KEY, session))
             .setStartTimestamp(installStartTimestamp, TimeUnit.MILLISECONDS)
-        session?.let { captured ->
-            builder.setAttribute(SESSION_ID_KEY, captured.id)
-            captured.previousId?.let { builder.setAttribute(PREVIOUS_SESSION_ID_KEY, it) }
-        }
-        val installSpan = builder.startSpan()
+            .startSpan()
 
         installSpan.setAttribute(GlobalRumConstants.COMPONENT_KEY, RumConstants.COMPONENT_APP_START)
             .setAttribute(GlobalRumConstants.SCREEN_NAME_KEY, GlobalRumConstants.DEFAULT_SCREEN_NAME)
@@ -297,7 +340,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             it.configuration?.toSplunkString()
                 ?: "${it.name}.enabled:true"
         }
-        val resources = (moduleSettings + "allowBackgroundSessionCreation:$configuredBackgroundCreation")
+        val resources = (moduleSettings + "session.allowBackgroundSessionCreation:$configuredBackgroundCreation")
             .joinToString(",", "[", "]")
 
         installSpan.setAttribute(RumConstants.APP_START_CONFIG_SETTINGS_KEY, resources)
@@ -325,7 +368,8 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
 
     private data class CachedStart(
         val data: StartupData,
-        val session: StartupSession?,
-        val beforeSessionManager: Boolean
+        val session: SdkAssignedSession?,
+        val beforeSessionManager: Boolean,
+        val foregroundAttempt: Long
     )
 }
