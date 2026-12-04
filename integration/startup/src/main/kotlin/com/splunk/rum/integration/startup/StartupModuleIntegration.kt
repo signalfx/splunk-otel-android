@@ -243,7 +243,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         if (shouldReportInitialization) {
             val sdkSessionId = assignedSession?.id ?: sessionManager.peekSessionId()
             val installSessionId = sessionManager.sessionIdAtInstall
-            // App Start still reports when the install span would belong to another session.
+            // Include the install span only if the install had no session or shares App Start's session.
             if (sdkSessionId != null && (installSessionId == null || installSessionId == sdkSessionId)) {
                 val attributes = (span as? ReadableSpan)?.attributes
                 attributes?.get(SESSION_ID_KEY)?.let { id ->

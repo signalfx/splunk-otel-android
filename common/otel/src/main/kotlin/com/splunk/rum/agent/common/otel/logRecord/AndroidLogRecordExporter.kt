@@ -97,7 +97,8 @@ internal class AndroidLogRecordExporter(
             val spanName = (log as ExtendedLogRecordData).eventName
                 ?: log.attributes.get(GlobalRumConstants.LOG_EVENT_NAME_KEY)
                 ?: RumConstants.DEFAULT_LOG_EVENT_NAME
-            // Carry the SDK assignment through conversion without exporting the marker.
+            // LIFECYCLE_LOG_KEY marks a lifecycle log whose session the SDK assigned. Pass that
+            // session to the span instead of the current one. The key is internal and dropped below.
             val startupSession = if (spanName == GlobalRumConstants.APP_LIFECYCLE_EVENT_NAME &&
                 log.instrumentationScopeInfo.name == GlobalRumConstants.RUM_TRACER_NAME &&
                 log.attributes.get(SdkAssignedSession.LIFECYCLE_LOG_KEY) == true
