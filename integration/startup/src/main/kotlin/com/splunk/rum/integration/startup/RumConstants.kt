@@ -16,13 +16,14 @@
 
 package com.splunk.rum.integration.startup
 
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import io.opentelemetry.api.common.AttributeKey
 
 internal object RumConstants {
 
     const val COMPONENT_APP_START = "appstart"
-    const val APP_START_SPAN_NAME = "AppStart"
-    const val APP_START_INSTALL_SPAN_NAME = "SplunkRum.install"
+    const val APP_START_SPAN_NAME = GlobalRumConstants.APP_START_SPAN_NAME
+    const val APP_START_INSTALL_SPAN_NAME = GlobalRumConstants.APP_START_INSTALL_SPAN_NAME
 
     // Application start type
     const val APP_START_TYPE_COLD = "cold"

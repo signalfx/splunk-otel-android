@@ -18,6 +18,7 @@ package com.splunk.rum.integration.agent.internal.processor
 
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.integration.agent.internal.RumConstants
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import io.opentelemetry.context.Context
@@ -27,12 +28,17 @@ import io.opentelemetry.sdk.trace.SpanProcessor
 
 class SessionIdSpanProcessor(private val sessionManager: ISplunkSessionManager) : SpanProcessor {
     override fun onStart(parentContext: Context, span: ReadWriteSpan) {
+        parentContext.get(SdkAssignedSession.CONTEXT_KEY)?.let { session ->
+            span.setAttribute(SESSION_ID_KEY, session.id)
+            session.previousId?.let { span.setAttribute(PREVIOUS_SESSION_ID_KEY, it) }
+            return
+        }
+
         val capturedSessionId = span.attributes.get(SESSION_ID_KEY)
         val currentSessionId = sessionManager.sessionId
         if (capturedSessionId == null) {
             currentSessionId?.let { span.setAttribute(SESSION_ID_KEY, it) }
         }
-        // Keep ancestry captured with a session.start, unassigned spans default to the current session.
         val preserveSessionStartAncestry = span.name == RumConstants.SESSION_START_EVENT_NAME &&
             capturedSessionId != null &&
             (span.attributes.get(PREVIOUS_SESSION_ID_KEY) != null || capturedSessionId != currentSessionId)
