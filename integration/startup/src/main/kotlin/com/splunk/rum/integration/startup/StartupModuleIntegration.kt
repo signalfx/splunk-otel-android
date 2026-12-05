@@ -89,6 +89,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         if (appStateListener !in AppStateObserver.listeners) {
             AppStateObserver.listeners += appStateListener
         }
+        (context.applicationContext as? Application)?.let(AppStateObserver::attach)
     }
 
     override fun onInstall(
