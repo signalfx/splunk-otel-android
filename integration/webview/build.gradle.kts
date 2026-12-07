@@ -23,7 +23,7 @@ android {
     namespace = "com.splunk.rum.integration.webview"
 
     defaultConfig {
-        testInstrumentationRunner = "com.splunk.rum.integration.webview.WebViewSessionBridgeTest"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 }
 
@@ -31,5 +31,9 @@ dependencies {
     implementation(project(":integration:agent:api"))
 
     testImplementation(Dependencies.Test.junit)
-    testImplementation(Dependencies.Test.robolectric)
+
+    androidTestImplementation(Dependencies.Test.junit)
+    androidTestImplementation(Dependencies.Test.androidXTestCore)
+    androidTestImplementation(Dependencies.Test.androidXTestJunit)
+    androidTestImplementation(Dependencies.Test.androidXTestRunner)
 }

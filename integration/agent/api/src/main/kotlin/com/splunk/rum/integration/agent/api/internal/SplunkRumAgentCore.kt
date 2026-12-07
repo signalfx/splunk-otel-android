@@ -141,7 +141,7 @@ internal object SplunkRumAgentCore {
         isRunning = true
 
         sessionManager.sessionListeners += object : SplunkSessionManager.SessionListener {
-            override fun onSessionChanged(sessionId: String, timestamp: Long) {
+            override fun onSessionStarted(sessionId: String, timestamp: Long) {
                 notifySessionListeners(
                     agentConfiguration.session.listeners,
                     sessionId,

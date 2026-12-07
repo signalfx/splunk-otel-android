@@ -56,7 +56,7 @@ class ModuleIntegrationTest {
 
         val agentIntegration = AgentIntegration.obtainInstance(application)
         agentIntegration.listeners.single().onSessionManagerReady(sessionManager)
-        sessionListeners.single().onSessionChanged("session-id", 1L)
+        sessionListeners.single().onSessionStarted("session-id", 1L)
 
         assertSame(sessionManager, module.attachedSessionManager())
         assertEquals("session-id", module.lastSessionId)

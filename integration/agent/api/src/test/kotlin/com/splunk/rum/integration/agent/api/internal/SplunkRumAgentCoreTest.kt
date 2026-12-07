@@ -200,11 +200,11 @@ class SplunkRumAgentCoreTest {
         installSplunkRumAgent()
 
         val forwardingListener = internalListeners.single()
-        forwardingListener.onSessionChanged("A", 1L)
+        forwardingListener.onSessionStarted("A", 1L)
         forwardingListener.onSessionEnded("A", 2L)
-        forwardingListener.onSessionChanged("B", 3L)
+        forwardingListener.onSessionStarted("B", 3L)
         `when`(mockSessionManager.previousSessionId).thenReturn("B")
-        forwardingListener.onSessionChanged("C", 4L)
+        forwardingListener.onSessionStarted("C", 4L)
 
         assertEquals(listOf("A" to null, null to "A", "B" to null, "C" to "B"), transitions)
     }
@@ -250,7 +250,7 @@ class SplunkRumAgentCoreTest {
         try {
             installSplunkRumAgent(sessionManager = manager)
             manager.sessionListeners += object : SplunkSessionManager.SessionListener {
-                override fun onSessionChanged(sessionId: String, timestamp: Long) {
+                override fun onSessionStarted(sessionId: String, timestamp: Long) {
                     sdkTransitions += sessionId to manager.previousSessionId
                 }
 

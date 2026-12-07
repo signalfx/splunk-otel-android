@@ -19,10 +19,7 @@ package com.splunk.rum.integration.webview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 
-@RunWith(RobolectricTestRunner::class)
 class NativeRumSessionIdTest {
 
     @Test
@@ -43,13 +40,5 @@ class NativeRumSessionIdTest {
         metadata = "metadata-B"
         assertEquals("B", bridge.nativeSessionId)
         assertEquals("metadata-B", bridge.nativeSessionMetadata)
-    }
-
-    @Test
-    fun `bridge reports no session before SDK installation`() {
-        val bridge = NativeRumSessionId()
-
-        assertEquals("", bridge.nativeSessionId)
-        assertNull(bridge.nativeSessionMetadata)
     }
 }

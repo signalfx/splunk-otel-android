@@ -162,7 +162,7 @@ class SplunkSessionManagerTest {
                 emitter.onSessionCreated(id, previousId, timestamp)
             }
         manager.sessionListeners += object : SplunkSessionManager.SessionListener {
-            override fun onSessionChanged(sessionId: String, timestamp: Long) {
+            override fun onSessionStarted(sessionId: String, timestamp: Long) {
                 emitter.emitIfPending(sessionId)
             }
         }
@@ -333,7 +333,7 @@ class SplunkSessionManagerTest {
         val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
         val transitions = mutableListOf<Pair<String?, String?>>()
         manager.sessionListeners += object : SplunkSessionManager.SessionListener {
-            override fun onSessionChanged(sessionId: String, timestamp: Long) {
+            override fun onSessionStarted(sessionId: String, timestamp: Long) {
                 transitions += sessionId to null
             }
 
