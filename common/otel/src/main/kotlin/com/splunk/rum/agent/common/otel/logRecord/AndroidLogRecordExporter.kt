@@ -21,12 +21,14 @@ import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.extensions.createZeroLengthSpan
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import com.splunk.rum.agent.common.otel.internal.withAppInstallationId
+import com.splunk.rum.agent.common.otel.span.CrashSpanGate
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.common.job.IJobManager
 import com.splunk.rum.common.job.JobIdStorage
 import com.splunk.rum.common.job.JobResult
 import com.splunk.rum.common.logger.Logger
 import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.SpanBuilder
 import io.opentelemetry.api.trace.SpanKind
 import io.opentelemetry.context.Context
 import io.opentelemetry.exporter.internal.otlp.logs.LogsRequestMarshaler
@@ -43,11 +45,15 @@ import java.util.concurrent.TimeUnit
 
 /**
  * This Exporter is added to Otel by default, it handles the offline/persistance.
+ *
+ * @param crashSpanGate keeps crash spans, which this exporter writes to storage itself, out of the batch span
+ * processor. Without it, the batch span processor can export a second copy of a crash span.
  */
 internal class AndroidLogRecordExporter(
     private val agentStorage: IAgentStorage,
     private val jobManager: IJobManager,
     private val jobIdStorage: JobIdStorage,
+    private val crashSpanGate: CrashSpanGate? = null,
     private val spanInterceptor: ((SpanData) -> SpanData?)? = null
 ) : LogRecordExporter {
 
@@ -144,39 +150,7 @@ internal class AndroidLogRecordExporter(
                     ?: log.observedTimestampEpochNanos
 
                 if (log.instrumentationScopeInfo.name == RumConstants.CRASH_INSTRUMENTATION_SCOPE_NAME) {
-                    val span = spanBuilder.setStartTimestamp(effectiveTimestamp, TimeUnit.NANOSECONDS).startSpan()
-                    span.end(effectiveTimestamp, TimeUnit.NANOSECONDS)
-                    val spanData = (span as? ReadableSpan)?.toSpanData()
-
-                    if (spanData != null) {
-                        val completedSpan = spanData.withAppInstallationId(agentStorage)
-                        val acceptedSpan = try {
-                            if (spanInterceptor == null) {
-                                completedSpan
-                            } else {
-                                spanInterceptor.invoke(completedSpan)
-                            }
-                        } catch (e: Throwable) {
-                            Logger.e(TAG, "Crash span interceptor failed; dropping direct crash payload", e)
-                            null
-                        }
-
-                        if (acceptedSpan != null) {
-                            val crashSpanId = UUID.randomUUID().toString()
-                            val exportRequest = TraceRequestMarshaler.create(listOf(acceptedSpan))
-
-                            ByteArrayOutputStream().use {
-                                exportRequest.writeBinaryTo(it)
-                                val success = agentStorage.writeOtelSpanData(crashSpanId, it.toByteArray())
-                                if (success) {
-                                    agentStorage.addBufferedSpanId(crashSpanId)
-                                } else {
-                                    SplunkOpenTelemetrySdk.instance?.sdkTracerProvider?.forceFlush()
-                                        ?.join(5, TimeUnit.SECONDS)
-                                }
-                            }
-                        }
-                    }
+                    exportCrashSpan(spanBuilder, effectiveTimestamp)
                 } else {
                     spanBuilder.createZeroLengthSpan(effectiveTimestamp, TimeUnit.NANOSECONDS)
                 }
@@ -195,6 +169,64 @@ internal class AndroidLogRecordExporter(
     }
 
     override fun shutdown(): CompletableResultCode = CompletableResultCode.ofSuccess()
+
+    /**
+     * Ends the crash span and writes it straight to storage, because the process is about to die.
+     *
+     * The span is claimed while it ends, so the batch span processor does not export a second copy if the process
+     * lives until the processor's next scheduled export.
+     */
+    private fun exportCrashSpan(spanBuilder: SpanBuilder, timestamp: Long) {
+        val span = spanBuilder.setStartTimestamp(timestamp, TimeUnit.NANOSECONDS).startSpan()
+        val crashSpan = span as? ReadableSpan
+
+        crashSpan?.let { crashSpanGate?.claim(it) }
+        try {
+            span.end(timestamp, TimeUnit.NANOSECONDS)
+        } finally {
+            crashSpan?.let { crashSpanGate?.release(it) }
+        }
+
+        if (crashSpan != null) {
+            storeCrashSpan(crashSpan)
+        }
+    }
+
+    /**
+     * Writes the ended crash span to storage, for upload on the next app start. A span the interceptor rejects is
+     * dropped. A span that cannot be written goes to the batch span processor instead, which is flushed right away.
+     */
+    private fun storeCrashSpan(span: ReadableSpan) {
+        val crashSpanId = UUID.randomUUID().toString()
+        val written = try {
+            val acceptedSpan = interceptCrashSpan(span.toSpanData().withAppInstallationId(agentStorage)) ?: return
+            val payload = ByteArrayOutputStream().use {
+                TraceRequestMarshaler.create(listOf(acceptedSpan)).writeBinaryTo(it)
+                it.toByteArray()
+            }
+            agentStorage.writeOtelSpanData(crashSpanId, payload)
+        } catch (e: Exception) {
+            Logger.e(TAG, "Failed to write crash span", e)
+            false
+        }
+
+        if (written) {
+            // The payload is on disk and is uploaded on the next app start even if buffering its id fails, so a
+            // failure from here on must not hand the span back to the batch span processor.
+            agentStorage.addBufferedSpanId(crashSpanId)
+        } else {
+            Logger.w(TAG, "Crash span not written; exporting it through the batch span processor")
+            crashSpanGate?.handBack(span)
+            SplunkOpenTelemetrySdk.instance?.sdkTracerProvider?.forceFlush()?.join(5, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun interceptCrashSpan(span: SpanData): SpanData? = try {
+        if (spanInterceptor == null) span else spanInterceptor.invoke(span)
+    } catch (e: Throwable) {
+        Logger.e(TAG, "Crash span interceptor failed; dropping the crash span", e)
+        null
+    }
 
     private fun flushBufferedSessionReplayIds() {
         val bufferedIds = agentStorage.getBufferedSessionReplayIds()
