@@ -25,13 +25,14 @@ import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SES
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.common.utils.AppStateObserver
+import com.splunk.rum.integration.agent.common.attributes.MutableAttributes
 import com.splunk.rum.integration.agent.internal.AgentIntegration
+import com.splunk.rum.integration.agent.internal.processor.GlobalAttributeSpanProcessor
 import com.splunk.rum.integration.agent.internal.processor.SessionIdSpanProcessor
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import com.splunk.rum.integration.agent.internal.session.SessionSnapshot
 import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager
 import com.splunk.rum.startup.ApplicationStartupTimekeeper
-import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.common.CompletableResultCode
 import io.opentelemetry.sdk.trace.SdkTracerProvider
@@ -79,10 +80,12 @@ class StartupTrackingInstrumentedTest {
         get() = InstrumentationRegistry.getInstrumentation()
 
     private lateinit var tracerProvider: SdkTracerProvider
+    private val globalAttributes = MutableAttributes()
 
     private val sessionManager = object : ISplunkSessionManager {
         override var allowBackgroundSessionCreation = false
         var idOnInstall: String? = "session-A"
+        var notifyAtInstall = true
         override var sessionIdAtInstall: String? = null
         override fun peekSessionId(): String? = currentId
         var currentId: String? = null
@@ -105,7 +108,7 @@ class StartupTrackingInstrumentedTest {
         override fun install(application: Application) {
             sessionIdAtInstall = idOnInstall
             currentId = idOnInstall
-            idOnInstall?.let(::notifySessionChanged)
+            if (notifyAtInstall) idOnInstall?.let(::notifySessionChanged)
         }
 
         fun notifySessionChanged(id: String) {
@@ -122,6 +125,7 @@ class StartupTrackingInstrumentedTest {
         resetStartupState()
         exportedSpans.clear()
         tracerProvider = SdkTracerProvider.builder()
+            .addSpanProcessor(GlobalAttributeSpanProcessor(globalAttributes))
             .addSpanProcessor(SessionIdSpanProcessor(sessionManager))
             .addSpanProcessor(SimpleSpanProcessor.create(collectingExporter))
             .build()
@@ -315,6 +319,60 @@ class StartupTrackingInstrumentedTest {
     }
 
     @Test
+    fun restoredSessionKeepsInstallSpanWithoutAStartCallback() {
+        sessionManager.allowBackgroundSessionCreation = true
+        sessionManager.notifyAtInstall = false
+        recordEarlierInstallTiming()
+        installAgent()
+        reportWarmStart()
+
+        val start = appStartSpans().single()
+        val install = installSpans().single()
+        assertEquals("session-A", start.attributes.get(SESSION_ID_KEY))
+        assertEquals("session-A", install.attributes.get(SESSION_ID_KEY))
+        assertEquals(start.spanId, install.parentSpanId)
+    }
+
+    @Test
+    fun customerSessionIdDoesNotHideSdkSessionRotation() {
+        sessionManager.allowBackgroundSessionCreation = true
+        globalAttributes[SESSION_ID_KEY] = "session-A"
+        recordEarlierInstallTiming()
+        installAgent()
+        sessionManager.currentId = "session-B"
+        reportWarmStart()
+
+        assertEquals("session-A", appStartSpans().single().attributes.get(SESSION_ID_KEY))
+        assertTrue(installSpans().isEmpty())
+    }
+
+    @Test
+    fun deferredInstallKeepsAppStartIdsAfterGlobalsAndSessionChange() {
+        sessionManager.allowBackgroundSessionCreation = true
+        sessionManager.previousSessionId = "previous-A"
+        globalAttributes[SESSION_ID_KEY] = "customer-A"
+        recordEarlierInstallTiming()
+        val installEndElapsed = requireNotNull(AgentIntegration.installEndElapsed)
+        AgentIntegration.installEndElapsed = null
+        installAgent()
+        reportWarmStart()
+
+        val start = appStartSpans().single()
+        assertTrue(installSpans().isEmpty())
+
+        sessionManager.currentId = "session-B"
+        sessionManager.previousSessionId = "session-A"
+        globalAttributes[SESSION_ID_KEY] = "customer-B"
+        globalAttributes[PREVIOUS_SESSION_ID_KEY] = "other-previous"
+        completeInstallTiming(installEndElapsed)
+
+        val install = installSpans().single()
+        assertEquals(start.spanId, install.parentSpanId)
+        assertEquals("customer-A", install.attributes.get(SESSION_ID_KEY))
+        assertEquals("previous-A", install.attributes.get(PREVIOUS_SESSION_ID_KEY))
+    }
+
+    @Test
     fun backgroundEnabledModeSkipsInstallAfterSessionRotation() {
         sessionManager.allowBackgroundSessionCreation = true
         recordEarlierInstallTiming()
@@ -359,7 +417,7 @@ class StartupTrackingInstrumentedTest {
             SplunkOpenTelemetrySdk.instance!!,
             sessionManager,
             listOf(StartupModuleConfiguration()),
-            Attributes.empty()
+            globalAttributes
         )
     }
 

@@ -252,7 +252,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             // Include the install span only if the install had no session or shares App Start's session.
             if (sdkSessionId != null && (installSessionId == null || installSessionId == sdkSessionId)) {
                 val attributes = (span as? ReadableSpan)?.attributes
-                attributes?.get(SESSION_ID_KEY)?.let { id ->
+                attributes?.get(SESSION_ID_KEY)?.takeIf { it.isNotEmpty() }?.let { id ->
                     val session = SdkAssignedSession(id, attributes.get(PREVIOUS_SESSION_ID_KEY))
                     reportInstallSpan(span, provider, session, startTimestamp, installSessionId != null)
                 }
