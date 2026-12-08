@@ -1,17 +1,35 @@
+import com.splunk.rum.httpurlconnection.auto.plugin.HttpURLInstrumentationPlugin
+import com.splunk.rum.okhttp3.auto.plugin.OkHttp3InstrumentationPlugin
 import plugins.ConfigAndroidApp
 import java.net.InetAddress
 
 plugins {
     id("com.android.application")
     id("kotlin-android")
-    // Uncomment this to test HttpURLConnection instrumentation
-    //id("com.splunk.rum-okhttp3-auto-plugin") version "2.1.4-SNAPSHOT"
-    //id("com.splunk.rum-httpurlconnection-auto-plugin") version "2.1.4-SNAPSHOT"
     // Uncomment this to test mapping file plugin
     //id("com.splunk.rum-mapping-file-plugin") version "2.1.4-SNAPSHOT"
 }
 
 apply<ConfigAndroidApp>()
+
+/**
+ * OkHttp3 and HttpURLConnection auto-instrumentation. The plugins are compiled from source in buildSrc and the
+ * agents they add are substituted by the local projects, so the app always uses the current code.
+ * Disable it with `-PsplunkHttpAutoInstrumentation=false`, e.g. to test the OkHttp3 manual instrumentation.
+ */
+if ((findProperty("splunkHttpAutoInstrumentation") as? String)?.toBoolean() != false) {
+    apply<OkHttp3InstrumentationPlugin>()
+    apply<HttpURLInstrumentationPlugin>()
+
+    configurations.configureEach {
+        resolutionStrategy.dependencySubstitution {
+            substitute(module("com.splunk:rum-okhttp3-auto-agent"))
+                .using(project(":instrumentation:buildtime:okhttp3-auto:agent"))
+            substitute(module("com.splunk:rum-httpurlconnection-auto-agent"))
+                .using(project(":instrumentation:buildtime:httpurlconnection-auto:agent"))
+        }
+    }
+}
 
 // Uncomment this to test the mapping file plugin with custom configuration
 //splunkRum {
