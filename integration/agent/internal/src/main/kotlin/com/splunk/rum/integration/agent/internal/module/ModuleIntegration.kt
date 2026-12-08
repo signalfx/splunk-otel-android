@@ -98,11 +98,11 @@ abstract class ModuleIntegration<T : ModuleConfiguration>(protected val defaultM
     }
 
     private val sessionChangeListener = object : SplunkSessionManager.SessionListener {
-        override fun onSessionChanged(sessionId: String, timestamp: Long) {
+        override fun onSessionStarted(sessionId: String, timestamp: Long) {
             onSessionChange(sessionId)
         }
 
-        override fun onSessionChanged(session: SdkAssignedSession, timestamp: Long) {
+        override fun onSessionStarted(session: SdkAssignedSession, timestamp: Long) {
             onSessionChange(session)
         }
     }

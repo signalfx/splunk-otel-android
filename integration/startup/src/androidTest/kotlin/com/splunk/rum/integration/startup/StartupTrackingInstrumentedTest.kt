@@ -110,7 +110,7 @@ class StartupTrackingInstrumentedTest {
 
         fun notifySessionChanged(id: String) {
             val session = SdkAssignedSession(id, previousSessionId)
-            sessionListeners.forEach { it.onSessionChanged(session, System.currentTimeMillis()) }
+            sessionListeners.forEach { it.onSessionStarted(session, System.currentTimeMillis()) }
         }
         override fun trackSessionActivity() = Unit
         override fun reset() = Unit

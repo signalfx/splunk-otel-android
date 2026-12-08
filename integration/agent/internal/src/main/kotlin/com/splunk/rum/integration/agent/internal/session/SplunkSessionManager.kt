@@ -205,7 +205,7 @@ class SplunkSessionManager internal constructor(
         sessionIds.add(SessionIdStorageData(newSessionId, now))
         agentStorage.writeSessionIds(sessionIds)
         val session = SdkAssignedSession(newSessionId, savedSessionId)
-        sessionListeners.forEachFast { it.onSessionChanged(session, now) }
+        sessionListeners.forEachFast { it.onSessionStarted(session, now) }
         return newSessionId
     }
 
@@ -229,11 +229,11 @@ class SplunkSessionManager internal constructor(
     /** Clears the current session and notifies listeners once. */
     @Synchronized
     private fun endCurrentSession(timestamp: Long) {
-        if (agentStorage.readSessionId() == null) return
+        val endedId = agentStorage.readSessionId() ?: return
         cancelSessionLengthWatcher()
         clearLastSession()
         previousSessionId = null
-        sessionListeners.forEachFast { it.onSessionEnded(timestamp) }
+        sessionListeners.forEachFast { it.onSessionEnded(endedId, timestamp) }
     }
 
     /** Reuses a valid session or creates one when an Activity starts. */
@@ -269,7 +269,7 @@ class SplunkSessionManager internal constructor(
         agentStorage.writeSessionIds(sessionIds)
         scheduleSessionLengthWatcher(newId, maxSessionLength)
         val session = SdkAssignedSession(newId, previousId)
-        sessionListeners.forEachFast { it.onSessionChanged(session, timestamp) }
+        sessionListeners.forEachFast { it.onSessionStarted(session, timestamp) }
         return newId
     }
 
@@ -356,11 +356,11 @@ class SplunkSessionManager internal constructor(
     }
 
     interface SessionListener {
-        fun onSessionChanged(sessionId: String, timestamp: Long)
+        fun onSessionStarted(sessionId: String, timestamp: Long)
 
-        fun onSessionChanged(session: SdkAssignedSession, timestamp: Long) = onSessionChanged(session.id, timestamp)
+        fun onSessionStarted(session: SdkAssignedSession, timestamp: Long) = onSessionStarted(session.id, timestamp)
 
-        fun onSessionEnded(timestamp: Long) {}
+        fun onSessionEnded(sessionId: String, timestamp: Long) {}
     }
 
     private inner class AppStateObserverListener : AppStateObserver.Listener {

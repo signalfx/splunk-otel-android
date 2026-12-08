@@ -122,7 +122,7 @@ class ForegroundLifecycleTelemetryTest {
     fun `install and session callback only report early events once`() {
         manager.beforeStartupSessionRead = {
             manager.currentId = "A"
-            manager.sessionListeners.forEach { it.onSessionChanged(SdkAssignedSession("A", null), 3_000L) }
+            manager.sessionListeners.forEach { it.onSessionStarted(SdkAssignedSession("A", null), 3_000L) }
         }
 
         installWithEarlyEvents()
@@ -139,7 +139,7 @@ class ForegroundLifecycleTelemetryTest {
 
         manager.currentId = "A"
         manager.predecessorId = "newer-manager-state"
-        manager.sessionListeners.forEach { it.onSessionChanged(SdkAssignedSession("A", null), 3_000L) }
+        manager.sessionListeners.forEach { it.onSessionStarted(SdkAssignedSession("A", null), 3_000L) }
 
         assertEquals(listOf("A", "A"), exported.map { it.attributes.get(SESSION_ID_KEY) })
         assertEquals(listOf(1_000L, 2_000L), exported.map { TimeUnit.NANOSECONDS.toMillis(it.timestampEpochNanos) })
@@ -156,7 +156,7 @@ class ForegroundLifecycleTelemetryTest {
         ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(4_000L, AppState.CREATED))
         ApplicationLifecycleModuleIntegration.appStateListenerReference.onAppClosed()
         manager.currentId = "B"
-        manager.sessionListeners.forEach { it.onSessionChanged(SdkAssignedSession("B", null), 5_000L) }
+        manager.sessionListeners.forEach { it.onSessionStarted(SdkAssignedSession("B", null), 5_000L) }
         assertEquals(3, exported.size)
 
         manager.currentId = null
@@ -165,7 +165,7 @@ class ForegroundLifecycleTelemetryTest {
         ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(8_000L, AppState.BACKGROUND))
         manager.currentId = "C"
         manager.predecessorId = null
-        manager.sessionListeners.forEach { it.onSessionChanged(SdkAssignedSession("C", null), 9_000L) }
+        manager.sessionListeners.forEach { it.onSessionStarted(SdkAssignedSession("C", null), 9_000L) }
         assertEquals(3, exported.size)
 
         ApplicationLifecycleModuleIntegration.reportEvent(ApplicationLifecycleData(10_000L, AppState.FOREGROUND))
