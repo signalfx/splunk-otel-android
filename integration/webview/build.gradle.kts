@@ -21,8 +21,19 @@ ext {
 
 android {
     namespace = "com.splunk.rum.integration.webview"
+
+    defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
 }
 
 dependencies {
     implementation(project(":integration:agent:api"))
+
+    testImplementation(Dependencies.Test.junit)
+
+    androidTestImplementation(Dependencies.Test.junit)
+    androidTestImplementation(Dependencies.Test.androidXTestCore)
+    androidTestImplementation(Dependencies.Test.androidXTestJunit)
+    androidTestImplementation(Dependencies.Test.androidXTestRunner)
 }

@@ -21,8 +21,18 @@ import com.splunk.rum.common.logger.Logger
 data class SessionConfiguration @JvmOverloads constructor(
     val samplingRate: Double = 1.0,
     val listeners: List<SessionListener> = emptyList(),
-    /** Whether background-only execution may create a session. Defaults to false. */
-    val allowBackgroundSessionCreation: Boolean = false
+    /**
+     * Whether the SDK may create a session while no Activity is started. Defaults to `true`.
+     *
+     * When `true`, the SDK creates or restores a session at install and replaces an expired session with a new
+     * one, even in the background.
+     *
+     * When `false`, a session is created only after an Activity starts. After the app goes to the background,
+     * the session can stay active for up to 15 minutes. If it expires before the app returns, it ends without a
+     * replacement. The next foreground starts a new session, and [SessionListener.onSessionChanged] reports a
+     * null previous session ID.
+     */
+    val allowBackgroundSessionCreation: Boolean = true
 ) {
     init {
         if (samplingRate !in 0.0..1.0) {

@@ -17,5 +17,19 @@
 package com.splunk.rum.integration.agent.api.session
 
 interface SessionListener {
-    fun onSessionChanged(newSessionId: String, previousSessionId: String?)
+    /**
+     * Called when a session starts, rotates, or ends without a replacement.
+     *
+     * With the default [SessionConfiguration.allowBackgroundSessionCreation] = `true`, [newSessionId] is never null.
+     * [previousSessionId] is null only when there was no earlier session.
+     *
+     * With `allowBackgroundSessionCreation = false`, there can be periods with no session:
+     * - `(null, A)`: session A ended without a replacement, for example after the background timeout.
+     * - `(B, null)`: session B started after a period with no session.
+     * - `(B, A)`: session A reached its maximum length in the foreground and rotated to B.
+     *
+     * Can be called on any thread, including the main thread. Return quickly and move slow work elsewhere,
+     * since session updates wait for listeners to finish.
+     */
+    fun onSessionChanged(newSessionId: String?, previousSessionId: String?)
 }

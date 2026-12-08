@@ -189,7 +189,7 @@ class SplunkSessionManager internal constructor(
         onSessionCreated(newSessionId, previousSessionId, now)
         sessionIds.add(SessionIdStorageData(newSessionId, now))
         agentStorage.writeSessionIds(sessionIds)
-        sessionListeners.forEachFast { it.onSessionChanged(newSessionId, now) }
+        sessionListeners.forEachFast { it.onSessionStarted(newSessionId, now) }
         return newSessionId
     }
 
@@ -213,11 +213,11 @@ class SplunkSessionManager internal constructor(
     /** Clears the current session and notifies listeners once. */
     @Synchronized
     private fun endCurrentSession(timestamp: Long) {
-        if (agentStorage.readSessionId() == null) return
+        val endedId = agentStorage.readSessionId() ?: return
         cancelSessionLengthWatcher()
         clearLastSession()
         previousSessionId = null
-        sessionListeners.forEachFast { it.onSessionEnded(timestamp) }
+        sessionListeners.forEachFast { it.onSessionEnded(endedId, timestamp) }
     }
 
     /** Reuses a valid session or creates one when an Activity starts. */
@@ -252,7 +252,7 @@ class SplunkSessionManager internal constructor(
         sessionIds.add(SessionIdStorageData(newId, timestamp))
         agentStorage.writeSessionIds(sessionIds)
         scheduleSessionLengthWatcher(newId, maxSessionLength)
-        sessionListeners.forEachFast { it.onSessionChanged(newId, timestamp) }
+        sessionListeners.forEachFast { it.onSessionStarted(newId, timestamp) }
     }
 
     private fun scheduleSessionLengthWatcher(sessionId: String, delay: Long) {
@@ -338,9 +338,9 @@ class SplunkSessionManager internal constructor(
     }
 
     interface SessionListener {
-        fun onSessionChanged(sessionId: String, timestamp: Long)
+        fun onSessionStarted(sessionId: String, timestamp: Long)
 
-        fun onSessionEnded(timestamp: Long) {}
+        fun onSessionEnded(sessionId: String, timestamp: Long) {}
     }
 
     private inner class AppStateObserverListener : AppStateObserver.Listener {

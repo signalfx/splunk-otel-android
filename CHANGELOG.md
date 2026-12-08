@@ -8,11 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Unreleased
 
 ##### New features:
-* Added `SessionConfiguration.allowBackgroundSessionCreation` (default `false`). With `false`, the SDK creates a session when an Activity starts. Set it to `true` to retain session creation during background activity.
+* Added `SessionConfiguration.allowBackgroundSessionCreation` (default `true`), which preserves background session creation. Set it to `false` to create sessions only after an Activity starts.
 
 ##### Breaking changes:
 * Foreground-aware sessions can run without a current session. `SessionState.id`, `start`, `lastActivity`, and `ISession.metadata` are now nullable. Check for `null` before using them, including when passing metadata to an integration. Java callers need explicit null checks. For example, Kotlin callers can use `SplunkRum.instance.session.state.id?.let { id -> /* use id */ }`.
 * Removed the deprecated `SplunkRum.getRumSessionId()`. Use `SplunkRum.instance.session.state.id` instead and handle `null` when there is no session. Rebuild separately compiled integrations that called the removed method.
+* `SessionListener.onSessionChanged` now accepts a nullable new ID. With the default `allowBackgroundSessionCreation = true`, the new ID is never null, as before. With `false`, it reports `(null, A)` when A ends without a replacement, `(B, null)` when B starts after a gap, and `(B, A)` when A rotates to B. Update listeners to handle the null case. Java callers need an explicit null check, which the compiler may not require.
+* When there is no mobile session, Android WebView JavaScript receives `""` from `getNativeSessionId()` and `undefined` from `getNativeSessionMetadata()`. Both WebView getters read the current session on each call.
 * Adding `allowBackgroundSessionCreation` changes the Kotlin-generated `SessionConfiguration` constructor and `copy()` JVM signatures. Rebuild separately compiled integrations that call either method.
 
 ##### Fixes:
@@ -300,7 +302,7 @@ This version is succeeded by a patch release: Users should use 1.3.1 instead of 
 
 This is the first version of `splunk-otel-android` that is based on the upstream version of
 `opentelemetry-android`. Please note that this requires an additional project dependency,
-as [documented here](https://help.splunk.com/en/splunk-observability-cloud/manage-data/available-data-sources/supported-integrations-in-splunk-observability-cloud/rum-instrumentation/instrument-android-applications/install-the-android-rum-agent).
+as [documented here](https://help.splunk.com/en/splunk-observability-cloud/manage-data/instrument-front-end-applications/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-mobile-applications-for-splunk-rum/instrument-android-applications-for-splunk-rum/splunk-rum-android-agent-versions-below-2.0.0/install-the-android-rum-agent-for-splunk-rum).
 
 * Depend on upstream [opentelemetry-android](https://github.com/open-telemetry/opentelemetry-android) (#640)
 * Depend on updated java semantic conventions (#658)
