@@ -29,6 +29,8 @@ import io.opentelemetry.sdk.trace.SpanProcessor
 class GlobalAttributeSpanProcessor(private val globalAttributes: Attributes) : SpanProcessor {
 
     override fun onStart(parentContext: Context, span: ReadWriteSpan) {
+        if (globalAttributes.isEmpty) return
+
         globalAttributes.forEach { key, value ->
             if (key.key.startsWith(INTERNAL_ATTRIBUTE_PREFIX)) {
                 return@forEach

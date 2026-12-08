@@ -17,8 +17,10 @@
 package com.splunk.rum.agent.common.otel
 
 import android.app.Application
+import com.splunk.rum.agent.common.otel.internal.AppInstallationIdResource
 import com.splunk.rum.agent.common.otel.logRecord.AndroidLogRecordExporter
 import com.splunk.rum.agent.common.otel.span.AndroidSpanExporter
+import com.splunk.rum.agent.common.otel.span.CrashSpanGate
 import com.splunk.rum.agent.common.otel.span.SpanInterceptorExporter
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.common.job.JobIdStorage
@@ -62,16 +64,21 @@ class OpenTelemetryInitializer(
                 deferredUntilForeground = deferredUntilForeground,
                 context = application.applicationContext
             ),
-            spanInterceptor
+            spanInterceptor,
+            agentStorage
         )
 
-        spanProcessors += BatchSpanProcessor.builder(spanExporter).build()
+        // Crash spans are written to storage by AndroidLogRecordExporter, so the gate keeps them out of the batch.
+        val crashSpanGate = CrashSpanGate(BatchSpanProcessor.builder(spanExporter).build())
+        spanProcessors += crashSpanGate
 
         logRecordProcessors += BatchLogRecordProcessor.builder(
             AndroidLogRecordExporter(
                 agentStorage = agentStorage,
                 jobManager = jobManager,
-                jobIdStorage = jobIdStorage
+                jobIdStorage = jobIdStorage,
+                crashSpanGate = crashSpanGate,
+                spanInterceptor = spanInterceptor
             )
         ).build()
     }
@@ -115,7 +122,7 @@ class OpenTelemetryInitializer(
 
     private fun createLoggerProvider(): SdkLoggerProvider {
         val builder = SdkLoggerProvider.builder()
-            .setResource(resource)
+            .setResource(AppInstallationIdResource.remove(resource))
 
         logRecordProcessors.forEach { builder.addLogRecordProcessor(it) }
 

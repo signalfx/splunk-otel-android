@@ -7,8 +7,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Unreleased
 
-##### New features:
+##### Enhancements:
 * Added `SessionConfiguration.allowBackgroundSessionCreation` (default `true`), which preserves background session creation. Set it to `false` to create sessions only after an Activity starts.
+* Added `ignoreURLs` configuration for OkHttp auto and manual instrumentation. Matching requests, including redirect destinations, execute without HTTP spans or SDK-injected trace headers.
 
 ##### Breaking changes:
 * Foreground-aware sessions can run without a current session. `SessionState.id`, `start`, `lastActivity`, and `ISession.metadata` are now nullable. Check for `null` before using them, including when passing metadata to an integration. Java callers need explicit null checks. For example, Kotlin callers can use `SplunkRum.instance.session.state.id?.let { id -> /* use id */ }`.
@@ -16,10 +17,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * `SessionListener.onSessionChanged` now accepts a nullable new ID. With the default `allowBackgroundSessionCreation = true`, the new ID is never null, as before. With `false`, it reports `(null, A)` when A ends without a replacement, `(B, null)` when B starts after a gap, and `(B, A)` when A rotates to B. Update listeners to handle the null case. Java callers need an explicit null check, which the compiler may not require.
 * When there is no mobile session, Android WebView JavaScript receives `""` from `getNativeSessionId()` and `undefined` from `getNativeSessionMetadata()`. Both WebView getters read the current session on each call.
 * Adding `allowBackgroundSessionCreation` changes the Kotlin-generated `SessionConfiguration` constructor and `copy()` JVM signatures. Rebuild separately compiled integrations that call either method.
+* **Binary compatibility: OkHttp module configurations**: adding the optional `ignoreURLs` property changes the Kotlin-generated default-argument constructor and `copy()` signatures of `OkHttp3AutoModuleConfiguration` and `OkHttp3ManualModuleConfiguration`. Existing Kotlin and Java constructor calls remain source compatible. Previously compiled Kotlin code that uses constructor defaults, or previously compiled Kotlin or Java code that calls `copy()`, must be rebuilt against this release to avoid `NoSuchMethodError`. Java callers of `copy()` must also pass the new `ignoreURLs` argument when recompiling.
 
 ##### Fixes:
-* Refined network telemetry so the initial network state updates attributes without emitting a `network.change` event, while subsequent network transitions emit telemetry.
+* Omit stale SDK installation spans that would inflate a newer session's duration. App Start and install spans from the same session are retained, including when the SDK restores that session.
+* Slow and frozen frame counts now use total Android frame duration, including time spent in layout and other rendering stages. Counts can shift after upgrading because they previously used only draw time.
+* Reduced SDK installation time by reading the stored anonymous user ID and app installation ID in the background instead of waiting for them during `install`.
+* Fixed a single crash from potentially being reported twice.
+
+### Version 2.4.0 - 2026-10-13
+
+##### Enhancements:
+
+* Delayed `session.start` dispatch until a span passes `spanInterceptor` or native Session Replay data is produced, preserving the original session ID and start time.
+* Refined network telemetry so the initial network state updates attributes without emitting a `network.change` event, while subsequent foreground network transitions emit telemetry. Background network changes continue updating attributes.
 * Improved network callback resilience with bounded asynchronous processing and platform-aware carrier and network subtype detection.
+* Improved storage initialization and preference persistence.
+* Cleaned up application-lifecycle listeners and cached events when instrumentation is disabled or installation is skipped. Limited pre-install caching to ten events.
+* Renamed the startup child span from `SplunkRum.initialize` to `SplunkRum.install` and expanded its timing to include more installation work. Update affected queries and filters; reported durations may increase
 
 ### Version 2.3.5 - 2026-09-08
 

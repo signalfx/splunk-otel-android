@@ -9,6 +9,10 @@ import com.splunk.rum.agent.common.storage.SessionId
 import com.splunk.rum.common.utils.AppStateObserver
 import io.opentelemetry.api.logs.LogRecordBuilder
 import io.opentelemetry.api.logs.Logger
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -25,6 +29,7 @@ import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
@@ -34,18 +39,23 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class SplunkSessionManagerTest {
 
+    private val storageExecutor = Executors.newSingleThreadExecutor()
+
     @After
     fun cleanUpObserver() {
         AppStateObserver.detach()
         AppStateObserver.listeners.clear()
+        storageExecutor.shutdown()
     }
 
     @Test
     fun `creates new session when none stored`() {
         val storage = storageMock()
-        val manager = SplunkSessionManager(storage.first, allowBackgroundSessionCreation = true)
+        val executor = Executors.newSingleThreadScheduledExecutor()
+        val manager = SplunkSessionManager(storage.first, true, executor)
 
         val createdId = manager.sessionId
+        executor.awaitQueuedTasks()
 
         assertNotNull(createdId)
         assertEquals(createdId, storage.second.sessionId)
@@ -135,9 +145,11 @@ class SplunkSessionManagerTest {
             sessionLifetimeDeadline = now - 1_000,
             sessionIds = listOf(SessionId("expired-session", now - 2_000))
         )
+        val executor = Executors.newSingleThreadScheduledExecutor()
 
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = true)
+        val manager = SplunkSessionManager(storage, true, executor)
         val newId = requireNotNull(manager.sessionId)
+        executor.awaitQueuedTasks()
 
         assertNotEquals("expired-session", newId)
         assertEquals("expired-session", manager.previousSessionId)
@@ -157,10 +169,10 @@ class SplunkSessionManagerTest {
         val logger = mock(Logger::class.java)
         `when`(logger.logRecordBuilder()).thenReturn(recordBuilder)
         val emitter = SessionStartEmitter().apply { attach(logger) }
-        val manager =
-            SplunkSessionManager(storage, allowBackgroundSessionCreation = true) { id, previousId, timestamp ->
-                emitter.onSessionCreated(id, previousId, timestamp)
-            }
+        val executor = Executors.newSingleThreadScheduledExecutor()
+        val manager = SplunkSessionManager(storage, true, executor) { id, previousId, timestamp ->
+            emitter.onSessionCreated(id, previousId, timestamp)
+        }
         manager.sessionListeners += object : SplunkSessionManager.SessionListener {
             override fun onSessionStarted(sessionId: String, timestamp: Long) {
                 emitter.emitIfPending(sessionId)
@@ -168,6 +180,7 @@ class SplunkSessionManagerTest {
         }
 
         val newId = requireNotNull(manager.sessionId)
+        executor.awaitQueuedTasks()
 
         verify(recordBuilder).setAttribute(SESSION_ID_KEY, newId)
         verify(recordBuilder).setAttribute(PREVIOUS_SESSION_ID_KEY, "expired-session")
@@ -222,11 +235,13 @@ class SplunkSessionManagerTest {
             sessionLifetimeDeadline = now + 10_000,
             sessionIds = listOf(SessionId("active-session", now))
         )
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = true)
+        val executor = Executors.newSingleThreadScheduledExecutor()
+        val manager = SplunkSessionManager(storage, true, executor, executor)
         manager.sessionBackgroundTimeout = 10L
         manager.scheduleBackgroundGraceExpiry()
 
-        Thread.sleep(30) // allow scheduled task to fire
+        executor.schedule({}, 30, TimeUnit.MILLISECONDS).get(5, TimeUnit.SECONDS)
+        executor.awaitQueuedTasks()
 
         val newId = storage.readSessionId()
         assertNotNull(newId)
@@ -238,7 +253,7 @@ class SplunkSessionManagerTest {
     @Test
     fun `foreground-aware mode stays sessionless during a headless start and ID reads`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
 
         manager.reset()
         manager.install(RuntimeEnvironment.getApplication())
@@ -255,7 +270,7 @@ class SplunkSessionManagerTest {
     @Test
     fun `first started Activity creates one session and duplicate callbacks do not create another`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
         manager.reset()
         manager.install(RuntimeEnvironment.getApplication())
 
@@ -267,6 +282,7 @@ class SplunkSessionManagerTest {
         assertNotNull(firstId)
         AppStateObserver.listeners.forEach { it.onAppForegrounded() }
         assertEquals(firstId, manager.sessionId)
+        storageExecutor.awaitQueuedTasks()
         assertEquals(1, state.sessionIds.size)
 
         activity.pause().stop().destroy()
@@ -278,12 +294,13 @@ class SplunkSessionManagerTest {
         AppStateObserver.attach(application)
         val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
 
         manager.reset()
         manager.install(application)
 
         assertNotNull(manager.sessionId)
+        storageExecutor.awaitQueuedTasks()
         assertEquals(1, state.sessionIds.size)
         activity.pause().stop().destroy()
     }
@@ -291,7 +308,7 @@ class SplunkSessionManagerTest {
     @Test
     fun `background deadline is fixed and returning before it keeps the session`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
         manager.reset()
         manager.install(RuntimeEnvironment.getApplication())
         val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
@@ -307,6 +324,7 @@ class SplunkSessionManagerTest {
 
         assertEquals(firstId, manager.sessionId)
         assertNull(state.backgroundGraceDeadline)
+        storageExecutor.awaitQueuedTasks()
         assertEquals(1, state.sessionIds.size)
         activity.pause().stop().destroy()
     }
@@ -314,7 +332,7 @@ class SplunkSessionManagerTest {
     @Test
     fun `destroying the last Activity does not extend the background deadline`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
         manager.reset()
         manager.install(RuntimeEnvironment.getApplication())
         val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
@@ -330,7 +348,7 @@ class SplunkSessionManagerTest {
     @Test
     fun `expired background session is cleared without a replacement`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
         val transitions = mutableListOf<Pair<String?, String?>>()
         manager.sessionListeners += object : SplunkSessionManager.SessionListener {
             override fun onSessionStarted(sessionId: String, timestamp: Long) {
@@ -352,6 +370,7 @@ class SplunkSessionManagerTest {
 
         assertNull(manager.sessionId)
         assertNull(state.sessionId)
+        storageExecutor.awaitQueuedTasks()
         assertEquals(1, state.sessionIds.size)
         assertEquals(listOf(firstId to null, null to firstId), transitions)
 
@@ -363,6 +382,7 @@ class SplunkSessionManagerTest {
         val secondId = manager.sessionId
         assertNotEquals(firstId, secondId)
         assertNull(manager.previousSessionId)
+        storageExecutor.awaitQueuedTasks()
         assertEquals(2, state.sessionIds.size)
         assertEquals(listOf(firstId to null, null to firstId, secondId to null), transitions)
         activity.pause().stop().destroy()
@@ -371,7 +391,7 @@ class SplunkSessionManagerTest {
     @Test
     fun `ID read rotates an expired foreground session before a late watcher runs`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
         manager.reset()
         manager.install(RuntimeEnvironment.getApplication())
         val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
@@ -385,6 +405,7 @@ class SplunkSessionManagerTest {
 
         assertEquals(secondId, manager.sessionId)
         assertEquals(firstId, manager.previousSessionId)
+        storageExecutor.awaitQueuedTasks()
         assertEquals(2, state.sessionIds.size)
         activity.pause().stop().destroy()
     }
@@ -392,7 +413,7 @@ class SplunkSessionManagerTest {
     @Test
     fun `four hour expiry in the background does not create a replacement`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
         manager.reset()
         manager.install(RuntimeEnvironment.getApplication())
         val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
@@ -405,6 +426,7 @@ class SplunkSessionManagerTest {
 
         assertNull(state.sessionId)
         assertNull(manager.sessionId)
+        storageExecutor.awaitQueuedTasks()
         assertEquals(1, state.sessionIds.size)
         activity.destroy()
     }
@@ -412,16 +434,17 @@ class SplunkSessionManagerTest {
     @Test
     fun `process restart clears the old ID and waits for the next foreground`() {
         val (storage, state) = storageMock()
-        val original = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val original = SplunkSessionManager(storage, false, storageExecutor)
         original.reset()
         original.install(RuntimeEnvironment.getApplication())
         val firstActivity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
         val firstId = original.sessionId
         firstActivity.pause().stop().destroy()
+        storageExecutor.awaitQueuedTasks()
         AppStateObserver.listeners.clear() // process death drops the previous manager and its listeners
         AppStateObserver.detach()
 
-        val restarted = SplunkSessionManager(storage, allowBackgroundSessionCreation = false)
+        val restarted = SplunkSessionManager(storage, false, storageExecutor)
         restarted.reset()
         restarted.install(RuntimeEnvironment.getApplication())
         assertNull(restarted.sessionId)
@@ -436,13 +459,121 @@ class SplunkSessionManagerTest {
     @Test
     fun `allowBackgroundSessionCreation true creates a session at install without an Activity`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = true)
+        val manager = SplunkSessionManager(storage, true, storageExecutor)
 
         manager.install(RuntimeEnvironment.getApplication())
 
         assertNotNull(manager.sessionId)
+        storageExecutor.awaitQueuedTasks()
         assertFalse(state.sessionIds.isEmpty())
     }
+
+    @Test
+    fun `creating a session does not read persisted session history`() {
+        val (storage, state) = storageMock(sessionIds = listOf(SessionId("persisted", 100)))
+        val executor = Executors.newSingleThreadScheduledExecutor()
+        val releaseExecutor = CountDownLatch(1)
+        executor.submit { releaseExecutor.await(5, TimeUnit.SECONDS) }
+        val manager = SplunkSessionManager(storage, true, executor)
+        val beforeCreation = System.currentTimeMillis()
+
+        val createdId = manager.sessionId
+        val sessionStart = requireNotNull(manager.sessionStart)
+
+        verify(storage, never()).readSessionIds()
+        assertTrue(sessionStart in beforeCreation..System.currentTimeMillis())
+
+        releaseExecutor.countDown()
+        executor.awaitQueuedTasks()
+
+        assertEquals(listOf("persisted", createdId), state.sessionIds.map { it.id })
+        assertEquals(sessionStart, state.sessionIds.last().validFrom)
+    }
+
+    @Test
+    fun `sessions created in this process are appended to persisted history in order`() {
+        val now = System.currentTimeMillis()
+        val (storage, state) = storageMock(sessionIds = listOf(SessionId("persisted", now - 2_000)))
+        val executor = Executors.newSingleThreadScheduledExecutor()
+        val manager = SplunkSessionManager(storage, true, executor)
+
+        val firstId = manager.sessionId
+        state.sessionLifetimeDeadline = now - 1_000
+        val secondId = manager.sessionId
+        executor.awaitQueuedTasks()
+
+        assertNotEquals(firstId, secondId)
+        assertEquals(listOf("persisted", firstId, secondId), state.sessionIds.map { it.id })
+    }
+
+    @Test
+    fun `creating a session does not start the background validity thread`() {
+        val (storage, state) = storageMock()
+        val storageExecutor = Executors.newSingleThreadExecutor()
+        val scheduler = ScheduledThreadPoolExecutor(1)
+        val manager = SplunkSessionManager(storage, true, storageExecutor, scheduler)
+
+        val createdId = manager.sessionId
+        storageExecutor.awaitQueuedTasks()
+
+        assertEquals(listOf(createdId), state.sessionIds.map { it.id })
+        assertEquals(0, scheduler.poolSize)
+    }
+
+    @Test
+    fun `sessionId for timestamp covers persisted and created sessions`() {
+        val (storage, _) = storageMock(sessionIds = listOf(SessionId("persisted", 100)))
+        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = true)
+
+        val createdId = manager.sessionId
+
+        assertEquals("persisted", manager.sessionId(150))
+        assertEquals(createdId, manager.sessionId(System.currentTimeMillis()))
+    }
+
+    @Test
+    fun `sessionId for a timestamp in a created session does not wait for persisted session history`() {
+        val (storage, _) = storageMock()
+        val historyRead = CountDownLatch(1)
+        doAnswer {
+            historyRead.await(5, TimeUnit.SECONDS)
+            listOf(SessionId("persisted", 100))
+        }.`when`(storage).readSessionIds()
+        val storageExecutor = Executors.newSingleThreadExecutor()
+        val caller = Executors.newSingleThreadExecutor()
+        val manager = SplunkSessionManager(storage, true, storageExecutor)
+
+        try {
+            val createdId = manager.sessionId
+            val sessionId = caller.submit<String?> { manager.sessionId(System.currentTimeMillis()) }
+
+            assertEquals(createdId, sessionId.get(1, TimeUnit.SECONDS))
+        } finally {
+            historyRead.countDown()
+            storageExecutor.awaitQueuedTasks()
+            caller.shutdown()
+        }
+    }
+
+    @Test
+    fun `sessionStart of a session restored from storage comes from persisted history`() {
+        val now = System.currentTimeMillis()
+        val expectedSessionStart = now - 1_000
+        val (storage, _) = storageMock(
+            sessionId = "existing-session",
+            sessionLifetimeDeadline = now + 60 * 60 * 1_000,
+            backgroundGraceDeadline = now + 60 * 60 * 1_000,
+            sessionIds = listOf(SessionId("existing-session", expectedSessionStart))
+        )
+        val manager = SplunkSessionManager(storage, allowBackgroundSessionCreation = true)
+
+        assertEquals(expectedSessionStart, manager.sessionStart)
+    }
+
+    private fun ExecutorService.awaitQueuedTasks() {
+        submit {}.get(5, TimeUnit.SECONDS)
+    }
+
     data class StorageState(
         var sessionId: String? = null,
         var sessionLifetimeDeadline: Long? = null,
