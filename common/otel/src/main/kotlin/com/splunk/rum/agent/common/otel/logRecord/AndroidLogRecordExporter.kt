@@ -20,6 +20,7 @@ import com.splunk.rum.agent.common.otel.RumConstants
 import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.extensions.createZeroLengthSpan
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.common.job.IJobManager
 import com.splunk.rum.common.job.JobIdStorage
@@ -82,9 +83,6 @@ internal class AndroidLogRecordExporter(
         }
 
         generalLogs.forEach { log ->
-            val parentContext = Context.current()
-            val activeSpan = Span.fromContextOrNull(parentContext)
-
             /**
              * Determines the name of the span to be created from the log record.
              *
@@ -99,6 +97,22 @@ internal class AndroidLogRecordExporter(
             val spanName = (log as ExtendedLogRecordData).eventName
                 ?: log.attributes.get(GlobalRumConstants.LOG_EVENT_NAME_KEY)
                 ?: RumConstants.DEFAULT_LOG_EVENT_NAME
+            // LIFECYCLE_LOG_KEY marks a lifecycle log whose session the SDK assigned. Pass that
+            // session to the span instead of the current one. The key is internal and dropped below.
+            val startupSession = if (spanName == GlobalRumConstants.APP_LIFECYCLE_EVENT_NAME &&
+                log.instrumentationScopeInfo.name == GlobalRumConstants.RUM_TRACER_NAME &&
+                log.attributes.get(SdkAssignedSession.LIFECYCLE_LOG_KEY) == true
+            ) {
+                log.attributes.get(GlobalRumConstants.SESSION_ID_KEY)?.let {
+                    SdkAssignedSession(it, log.attributes.get(GlobalRumConstants.PREVIOUS_SESSION_ID_KEY))
+                }
+            } else {
+                null
+            }
+            val parentContext = Context.current().let { context ->
+                startupSession?.let { context.with(SdkAssignedSession.CONTEXT_KEY, it) } ?: context
+            }
+            val activeSpan = Span.fromContextOrNull(parentContext)
 
             // traceId and spanId should be inside the context already from global OTel instance
             val spanBuilder = SplunkOpenTelemetrySdk.instance!!.sdkTracerProvider.get(
@@ -119,7 +133,9 @@ internal class AndroidLogRecordExporter(
                 }
 
                 log.attributes.asMap().forEach attrs@{ (key, value) ->
-                    if (key.key == GlobalRumConstants.LOG_EVENT_NAME_KEY.key) {
+                    if (key.key == GlobalRumConstants.LOG_EVENT_NAME_KEY.key ||
+                        key == SdkAssignedSession.LIFECYCLE_LOG_KEY
+                    ) {
                         return@attrs
                     }
 

@@ -34,6 +34,7 @@ dependencies {
     implementation(Dependencies.Common.logger)
     implementation(Dependencies.Common.utils)
 
+    testImplementation(Dependencies.Test.junit)
     androidTestImplementation(Dependencies.Test.junit)
     androidTestImplementation(Dependencies.Test.androidXTestCore)
     androidTestImplementation(Dependencies.Test.androidXTestJunit)

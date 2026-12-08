@@ -18,6 +18,7 @@ package com.splunk.rum.integration.agent.internal.module
 
 import android.app.Application
 import android.content.Context
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.integration.agent.common.module.ModuleConfiguration
 import com.splunk.rum.integration.agent.internal.AgentIntegration
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
@@ -63,6 +64,8 @@ abstract class ModuleIntegration<T : ModuleConfiguration>(protected val defaultM
     protected open fun onSessionChange(sessionId: String) {
     }
 
+    protected open fun onSessionChange(session: SdkAssignedSession) = onSessionChange(session.id)
+
     private val installationListener = object : AgentIntegration.Listener {
         override fun onSessionManagerReady(sessionManager: ISplunkSessionManager) {
             this@ModuleIntegration.sessionManager = sessionManager
@@ -97,6 +100,10 @@ abstract class ModuleIntegration<T : ModuleConfiguration>(protected val defaultM
     private val sessionChangeListener = object : SplunkSessionManager.SessionListener {
         override fun onSessionStarted(sessionId: String, timestamp: Long) {
             onSessionChange(sessionId)
+        }
+
+        override fun onSessionStarted(session: SdkAssignedSession, timestamp: Long) {
+            onSessionChange(session)
         }
     }
 }
