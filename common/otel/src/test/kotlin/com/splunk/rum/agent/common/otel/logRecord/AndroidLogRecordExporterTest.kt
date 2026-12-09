@@ -26,6 +26,7 @@ import com.splunk.rum.common.job.IJobManager
 import com.splunk.rum.common.job.JobIdStorage
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
+import io.opentelemetry.api.common.Value
 import io.opentelemetry.api.logs.Severity
 import io.opentelemetry.exporter.internal.otlp.logs.LogsRequestMarshaler
 import io.opentelemetry.sdk.OpenTelemetrySdk
@@ -104,6 +105,27 @@ class AndroidLogRecordExporterTest {
 
         val expectedPayload = ByteArrayOutputStream().use {
             LogsRequestMarshaler.create(listOf(sessionReplayLog("session-a"))).writeBinaryTo(it)
+            it.toByteArray()
+        }
+        assertArrayEquals(expectedPayload, storedPayload)
+    }
+
+    @Test
+    fun `session replay bytes body is stored as bytes after the marker is removed`() {
+        var storedPayload = ByteArray(0)
+        val storage = mock(IAgentStorage::class.java)
+        doAnswer { invocation ->
+            storedPayload = invocation.getArgument(1)
+            true
+        }.`when`(storage).writeOtelSessionReplayData(anyString(), anyByteArray())
+        val exporter = AndroidLogRecordExporter(storage, mock(IJobManager::class.java), mock(JobIdStorage::class.java))
+        val recording = byteArrayOf(0x2d, 0x2d, 0x00, 0x7f, 0xff.toByte())
+
+        exporter.export(mutableListOf(sessionReplayLog("session-a", "session-a", Value.of(recording))))
+
+        val expectedPayload = ByteArrayOutputStream().use {
+            LogsRequestMarshaler.create(listOf(sessionReplayLog("session-a", body = Value.of(recording))))
+                .writeBinaryTo(it)
             it.toByteArray()
         }
         assertArrayEquals(expectedPayload, storedPayload)
@@ -283,20 +305,23 @@ class AndroidLogRecordExporterTest {
 
     private fun batchExportedNames(): List<String> = batchExported.map { it.name }
 
-    private fun sessionReplayLog(sessionId: String, validatedId: String? = null): LogRecordData =
-        captureLog { provider ->
-            provider.get(GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME)
-                .logRecordBuilder()
-                .setBody("recording")
-                .setSeverity(Severity.INFO)
-                .setSeverityText("INFO")
-                .setTimestamp(123L, TimeUnit.MILLISECONDS)
-                .setObservedTimestamp(125L, TimeUnit.MILLISECONDS)
-                .setAttribute(AttributeKey.stringKey("event.name"), "session_replay_data")
-                .setAttribute(GlobalRumConstants.SESSION_ID_KEY, sessionId)
-                .apply { validatedId?.let { setAttribute(SessionReplayLogSession.VALIDATED_ID, it) } }
-                .emit()
-        }
+    private fun sessionReplayLog(
+        sessionId: String,
+        validatedId: String? = null,
+        body: Value<*> = Value.of("recording")
+    ): LogRecordData = captureLog { provider ->
+        provider.get(GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME)
+            .logRecordBuilder()
+            .setBody(body)
+            .setSeverity(Severity.INFO)
+            .setSeverityText("INFO")
+            .setTimestamp(123L, TimeUnit.MILLISECONDS)
+            .setObservedTimestamp(125L, TimeUnit.MILLISECONDS)
+            .setAttribute(AttributeKey.stringKey("event.name"), "session_replay_data")
+            .setAttribute(GlobalRumConstants.SESSION_ID_KEY, sessionId)
+            .apply { validatedId?.let { setAttribute(SessionReplayLogSession.VALIDATED_ID, it) } }
+            .emit()
+    }
 
     private fun crashLog(): LogRecordData = captureLog { provider ->
         provider.get(RumConstants.CRASH_INSTRUMENTATION_SCOPE_NAME)
