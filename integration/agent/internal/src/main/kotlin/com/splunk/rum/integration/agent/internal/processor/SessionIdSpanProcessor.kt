@@ -28,14 +28,24 @@ import io.opentelemetry.sdk.trace.SpanProcessor
 
 class SessionIdSpanProcessor(private val sessionManager: ISplunkSessionManager) : SpanProcessor {
     override fun onStart(parentContext: Context, span: ReadWriteSpan) {
-        parentContext.get(SdkAssignedSession.CONTEXT_KEY)?.let { session ->
-            span.setAttribute(SESSION_ID_KEY, session.id)
-            session.previousId?.let { span.setAttribute(PREVIOUS_SESSION_ID_KEY, it) }
+        if (parentContext.get(SdkAssignedSession.NO_SESSION_CONTEXT_KEY) == true) {
+            if (!sessionManager.allowBackgroundSessionCreation) captureAssignment(span, null)
+            return
+        }
+        val assigned = parentContext.get(SdkAssignedSession.CONTEXT_KEY)
+        if (assigned != null) {
+            assignSpanSession(span, assigned)
+            return
+        }
+
+        val currentSession = sessionManager.currentStartupSession()
+        if (!sessionManager.allowBackgroundSessionCreation) {
+            if (currentSession == null) captureAssignment(span, null) else assignSpanSession(span, currentSession)
             return
         }
 
         val capturedSessionId = span.attributes.get(SESSION_ID_KEY)
-        val currentSessionId = sessionManager.sessionId
+        val currentSessionId = currentSession?.id
         if (capturedSessionId == null) {
             currentSessionId?.let { span.setAttribute(SESSION_ID_KEY, it) }
         }
@@ -43,8 +53,21 @@ class SessionIdSpanProcessor(private val sessionManager: ISplunkSessionManager) 
             capturedSessionId != null &&
             (span.attributes.get(PREVIOUS_SESSION_ID_KEY) != null || capturedSessionId != currentSessionId)
         if (!preserveSessionStartAncestry) {
-            span.setAttribute(PREVIOUS_SESSION_ID_KEY, sessionManager.previousSessionId)
+            span.setAttribute(PREVIOUS_SESSION_ID_KEY, currentSession?.previousId)
         }
+    }
+
+    private fun assignSpanSession(span: ReadWriteSpan, session: SdkAssignedSession) {
+        span.setAttribute(SESSION_ID_KEY, session.id)
+        span.setAttribute(PREVIOUS_SESSION_ID_KEY, session.previousId)
+        if (!sessionManager.allowBackgroundSessionCreation) {
+            captureAssignment(span, session)
+        }
+    }
+
+    private fun captureAssignment(span: ReadWriteSpan, session: SdkAssignedSession?) {
+        span.setAttribute(SdkAssignedSession.CAPTURED_SPAN_ID_KEY, session?.id.orEmpty())
+        span.setAttribute(SdkAssignedSession.CAPTURED_SPAN_PREVIOUS_ID_KEY, session?.previousId.orEmpty())
     }
 
     override fun isStartRequired(): Boolean = true

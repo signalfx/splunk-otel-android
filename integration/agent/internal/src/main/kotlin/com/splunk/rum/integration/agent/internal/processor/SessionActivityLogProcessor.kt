@@ -16,7 +16,11 @@
 
 package com.splunk.rum.integration.agent.internal.processor
 
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.LOG_EVENT_NAME_KEY
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.integration.agent.internal.RumConstants
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import io.opentelemetry.context.Context
@@ -25,13 +29,31 @@ import io.opentelemetry.sdk.logs.ReadWriteLogRecord
 
 class SessionActivityLogProcessor(private val sessionManager: ISplunkSessionManager) : LogRecordProcessor {
     override fun onEmit(context: Context, logRecord: ReadWriteLogRecord) {
-        // session.start records when the session began, but may be processed later after the first
-        // real signal. That signal already updated lastActivity, so session.start should not move
-        // it forward based on its later processing time.
-        if (logRecord.toLogRecordData().attributes.get(LOG_EVENT_NAME_KEY) !=
-            RumConstants.SESSION_START_EVENT_NAME
-        ) {
-            sessionManager.trackSessionActivity()
+        val data = logRecord.toLogRecordData()
+        if (data.instrumentationScopeInfo.name == GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME) {
+            if (sessionManager.allowBackgroundSessionCreation) sessionManager.trackSessionActivity()
+            return
         }
+
+        val attributes = data.attributes
+        val isRumLog = data.instrumentationScopeInfo.name == GlobalRumConstants.RUM_TRACER_NAME
+        val eventName = attributes.get(LOG_EVENT_NAME_KEY)
+        val isSessionStart = isRumLog && eventName == RumConstants.SESSION_START_EVENT_NAME
+        val isAssignedLifecycle = isRumLog && eventName == GlobalRumConstants.APP_LIFECYCLE_EVENT_NAME &&
+            attributes.get(SdkAssignedSession.LIFECYCLE_LOG_KEY) == true
+        val captured = context.get(SdkAssignedSession.CONTEXT_KEY) ?: if (isAssignedLifecycle) {
+            attributes.get(SESSION_ID_KEY)?.let { SdkAssignedSession(it, attributes.get(PREVIOUS_SESSION_ID_KEY)) }
+        } else {
+            null
+        }
+        val assigned = when {
+            captured != null -> captured
+            isSessionStart -> sessionManager.currentStartupSession()
+            else -> sessionManager.captureSessionAndTrackActivity()
+        }
+        if (!isSessionStart) captured?.id?.let(sessionManager::trackSessionActivity)
+        // An empty ID lets conversion distinguish a sessionless log from one without a capture marker.
+        logRecord.setAttribute(SdkAssignedSession.CAPTURED_LOG_ID_KEY, assigned?.id.orEmpty())
+        logRecord.setAttribute(SdkAssignedSession.CAPTURED_LOG_PREVIOUS_ID_KEY, assigned?.previousId.orEmpty())
     }
 }

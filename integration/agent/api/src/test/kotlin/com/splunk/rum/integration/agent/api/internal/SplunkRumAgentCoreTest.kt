@@ -21,8 +21,10 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.LOG_EVENT_NAME_KEY
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.OfflineOtelDataProcessor
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.agent.common.storage.AgentStorage
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.agent.common.storage.SessionId
@@ -37,12 +39,15 @@ import com.splunk.rum.integration.agent.api.SplunkRum
 import com.splunk.rum.integration.agent.api.resource.AgentResource
 import com.splunk.rum.integration.agent.api.session.Session
 import com.splunk.rum.integration.agent.api.session.SessionListener
+import com.splunk.rum.integration.agent.api.spaninterceptor.MutableSpanData
 import com.splunk.rum.integration.agent.common.attributes.MutableAttributes
 import com.splunk.rum.integration.agent.internal.AgentIntegration
+import com.splunk.rum.integration.agent.internal.attributes.ScreenNameTracker
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager
 import com.splunk.rum.integration.agent.internal.user.IUserManager
 import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.trace.data.SpanData
 import java.io.File
@@ -362,6 +367,131 @@ class SplunkRumAgentCoreTest {
     }
 
     @Test
+    fun `only telemetry with its captured session reaches storage across a gap`() {
+        val a = SdkAssignedSession("session-a", null)
+        val b = SdkAssignedSession("session-b", a.id)
+        var current: SdkAssignedSession? = null
+        val intercepted = CopyOnWriteArrayList<SpanData>()
+        `when`(mockSessionManager.sessionListeners).thenReturn(mutableSetOf())
+        `when`(mockSessionManager.currentStartupSession()).thenAnswer { current }
+        `when`(mockSessionManager.captureSessionAndTrackActivity()).thenAnswer { current }
+        `when`(mockAgentConfig.spanInterceptor).thenReturn { span ->
+            intercepted += span
+            if (span.name == "ordinary.gap") {
+                MutableSpanData(span).apply {
+                    setAttributes(span.attributes.toBuilder().put(SESSION_ID_KEY, b.id).build())
+                }
+            } else {
+                span
+            }
+        }
+        val sdk = installSplunkRumAgent(
+            globalAttributes = MutableAttributes(
+                Attributes.of(SESSION_ID_KEY, "customer-id", PREVIOUS_SESSION_ID_KEY, "customer-previous")
+            )
+        ) as OpenTelemetrySdk
+
+        fun emit(scope: String, name: String) {
+            sdk.sdkLoggerProvider.get(scope).logRecordBuilder().setAttribute(LOG_EVENT_NAME_KEY, name).emit()
+        }
+
+        val tracer = sdk.getTracer("test")
+        current = a
+        val spanA = tracer.spanBuilder("ordinary.in-a").startSpan()
+        emit("custom", "log.in-a")
+        emit("com.splunk.rum.crash", "crash.in-a")
+        current = null
+        val gapSpan = tracer.spanBuilder("ordinary.gap").startSpan()
+        emit("custom", "log.gap")
+        emit("com.splunk.rum.crash", "crash.gap")
+        current = b
+        spanA.end()
+        gapSpan.end()
+        tracer.spanBuilder("ordinary.in-b").startSpan().end()
+        emit("custom", "log.in-b")
+        assertTrue(sdk.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+
+        for (name in listOf("ordinary.in-a", "log.in-a", "crash.in-a")) {
+            val span = intercepted.single { it.name == name }
+            assertEquals(a.id, span.attributes.get(SESSION_ID_KEY))
+            assertNull(span.attributes.get(PREVIOUS_SESSION_ID_KEY))
+        }
+        for (name in listOf("ordinary.in-b", "log.in-b")) {
+            val span = intercepted.single { it.name == name }
+            assertEquals(b.id, span.attributes.get(SESSION_ID_KEY))
+            assertEquals(a.id, span.attributes.get(PREVIOUS_SESSION_ID_KEY))
+        }
+
+        val payloads = testStorageDir.walk().filter { it.isFile }
+            .map { String(it.readBytes(), Charsets.ISO_8859_1) }.toList()
+        for (name in listOf("ordinary.in-a", "log.in-a", "crash.in-a", "ordinary.in-b", "log.in-b")) {
+            assertEquals(name, 1, payloads.count { it.contains(name) })
+        }
+        for (name in listOf("ordinary.gap", "log.gap", "crash.gap")) {
+            assertEquals(name, 1, intercepted.count { it.name == name })
+            assertFalse(name, payloads.any { it.contains(name) })
+        }
+        assertFalse(payloads.any { it.contains("splunk.agent.internal.span.session_id") })
+        assertFalse(payloads.any { it.contains("customer-id") })
+    }
+
+    @Test
+    fun `the screen added at log emit is preserved in storage after navigation`() {
+        val session = SdkAssignedSession("session-a", null)
+        `when`(mockSessionManager.sessionListeners).thenReturn(mutableSetOf())
+        `when`(mockSessionManager.captureSessionAndTrackActivity()).thenReturn(session)
+        `when`(mockAgentConfig.spanInterceptor).thenReturn { it }
+        val sdk = installSplunkRumAgent() as OpenTelemetrySdk
+        val previousScreen = ScreenNameTracker.screenName
+        try {
+            ScreenNameTracker.screenName = "screen-at-log-emit"
+            sdk.sdkLoggerProvider.get("custom").logRecordBuilder()
+                .setAttribute(LOG_EVENT_NAME_KEY, "screen-probe")
+                .emit()
+            ScreenNameTracker.screenName = "screen-at-log-flush"
+
+            assertTrue(sdk.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+            assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+
+            val payload = testStorageDir.walk().filter { it.isFile }
+                .map { String(it.readBytes(), Charsets.ISO_8859_1) }
+                .single { it.contains("screen-probe") }
+            assertTrue(payload.contains("screen.name"))
+            assertTrue(payload.contains("screen-at-log-emit"))
+            assertFalse(payload.contains("screen-at-log-flush"))
+        } finally {
+            ScreenNameTracker.screenName = previousScreen
+            sdk.close()
+        }
+    }
+
+    @Test
+    fun `rejecting a span does not release a pending session start`() {
+        val seen = CopyOnWriteArrayList<String>()
+        `when`(mockAgentConfig.spanInterceptor).thenReturn { span ->
+            seen += span.name
+            span.takeUnless { it.name == "rejected" }
+        }
+        val manager = AgentIntegration.obtainInstance(application)
+            .createSessionManager(storage, allowBackgroundSessionCreation = true)
+        val sdk = installSplunkRumAgent(sessionManager = manager) as OpenTelemetrySdk
+        val tracer = sdk.getTracer("test")
+
+        tracer.spanBuilder("rejected").startSpan().end()
+        assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        assertTrue(sdk.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        assertEquals(listOf("rejected"), seen.toList())
+
+        tracer.spanBuilder("accepted").startSpan().end()
+        assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        assertTrue(sdk.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        assertEquals(listOf("rejected", "accepted", "session.start"), seen.toList())
+    }
+
+    @Test
     fun `install does not configure context storage provider when sampled out`() {
         `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
         assertNull(System.getProperty(contextStorageProviderProperty))
@@ -493,20 +623,19 @@ class SplunkRumAgentCoreTest {
     private fun installSplunkRumAgent(
         agentStorage: IAgentStorage = storage,
         storageExecutor: Executor = Executor { it.run() },
-        sessionManager: ISplunkSessionManager = mockSessionManager
-    ) {
-        SplunkRumAgentCore.install(
-            application,
-            mockAgentConfig,
-            mockUserManager,
-            sessionManager,
-            agentStorage,
-            emptyList(),
-            MutableAttributes(),
-            mockOfflineOtelDataProcessor,
-            storageExecutor
-        )
-    }
+        sessionManager: ISplunkSessionManager = mockSessionManager,
+        globalAttributes: MutableAttributes = MutableAttributes()
+    ) = SplunkRumAgentCore.install(
+        application,
+        mockAgentConfig,
+        mockUserManager,
+        sessionManager,
+        agentStorage,
+        emptyList(),
+        globalAttributes,
+        mockOfflineOtelDataProcessor,
+        storageExecutor
+    )
 
     private fun setAgentPreferences(preferences: Preferences) {
         val preferencesStoreClass = Class.forName(

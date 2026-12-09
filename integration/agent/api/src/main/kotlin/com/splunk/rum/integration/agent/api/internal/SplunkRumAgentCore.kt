@@ -20,6 +20,7 @@ import android.app.Application
 import com.splunk.rum.agent.common.otel.OpenTelemetryInitializer
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.OfflineOtelDataProcessor
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.common.logger.Logger
 import com.splunk.rum.common.utils.extensions.forEachFast
@@ -30,6 +31,7 @@ import com.splunk.rum.integration.agent.api.exporter.LoggerLogRecordExporter
 import com.splunk.rum.integration.agent.api.exporter.LoggerSpanExporter
 import com.splunk.rum.integration.agent.api.resource.AgentResource
 import com.splunk.rum.integration.agent.api.session.SessionListener
+import com.splunk.rum.integration.agent.api.spaninterceptor.MutableSpanData
 import com.splunk.rum.integration.agent.common.attributes.MutableAttributes
 import com.splunk.rum.integration.agent.common.module.ModuleConfiguration
 import com.splunk.rum.integration.agent.internal.AgentIntegration
@@ -104,9 +106,21 @@ internal object SplunkRumAgentCore {
         // Resolve the pending user ID before the customer interceptor sees the span.
         // With background session creation enabled, release session.start after the first accepted span.
         val userIdAndSessionStartInterceptor: (SpanData) -> SpanData? = { exportedSpan ->
-            val spanData = storedIdentity.withResolvedUserId(exportedSpan)
+            val assignment = exportedSpan.attributes.get(SdkAssignedSession.CAPTURED_SPAN_ID_KEY)
+            val resolvedSpan = storedIdentity.withResolvedUserId(exportedSpan)
+            val spanData = if (assignment == null) {
+                resolvedSpan
+            } else {
+                MutableSpanData(resolvedSpan).apply {
+                    setAttributes(SdkAssignedSession.withoutCaptureAttributes(resolvedSpan.attributes))
+                }
+            }
             val interceptor = agentConfiguration.spanInterceptor
-            val acceptedSpan = if (interceptor == null) spanData else interceptor(spanData)
+            val candidate = if (interceptor == null) spanData else interceptor(spanData)
+            val acceptedSpan = candidate?.takeIf {
+                sessionManager.allowBackgroundSessionCreation ||
+                    (!assignment.isNullOrEmpty() && it.attributes.get(SESSION_ID_KEY) == assignment)
+            }
             acceptedSpan?.attributes?.get(SESSION_ID_KEY)?.let(agentIntegration::emitSessionStartIfPending)
             acceptedSpan
         }
@@ -114,13 +128,12 @@ internal object SplunkRumAgentCore {
         val initializer = OpenTelemetryInitializer(
             application,
             storage,
-            agentConfiguration.deferredUntilForeground,
-            userIdAndSessionStartInterceptor
+            userIdAndSessionStartInterceptor,
+            requireCapturedLogSession = !sessionManager.allowBackgroundSessionCreation
         )
             // The GlobalAttributeSpanProcessor must be registered first to ensure that global attributes
             // do not override internal agent attributes required by the backend.
             .addSpanProcessor(GlobalAttributeSpanProcessor(globalAttributes))
-            .addSpanProcessor(SessionActivitySpanProcessor(sessionManager))
             .addSpanProcessor(LastScreenNameSpanProcessor(ScreenNameTracker))
             .joinResources(
                 AgentResource.allResource(application, IAgentStorage.PENDING_APP_INSTALLATION_ID, finalConfiguration)
@@ -128,6 +141,7 @@ internal object SplunkRumAgentCore {
             .addSpanProcessor(UserIdSpanProcessor(userManager))
             .addSpanProcessor(ErrorIdentifierAttributesSpanProcessor(application))
             .addSpanProcessor(SessionIdSpanProcessor(sessionManager))
+            .addSpanProcessor(SessionActivitySpanProcessor(sessionManager))
             .addSpanProcessor(SplunkInternalGlobalAttributeSpanProcessor())
             .addLogRecordProcessor(ScreenNameLogRecordProcessor(ScreenNameTracker))
             .addLogRecordProcessor(SessionActivityLogProcessor(sessionManager))

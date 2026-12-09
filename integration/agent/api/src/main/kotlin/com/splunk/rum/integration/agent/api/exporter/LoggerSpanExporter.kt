@@ -17,6 +17,7 @@
 package com.splunk.rum.integration.agent.api.exporter
 
 import com.splunk.rum.agent.common.otel.extensions.joinToString
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.common.logger.Logger
 import com.splunk.rum.common.utils.extensions.forEachFast
 import com.splunk.rum.integration.agent.api.internal.StoredIdentityAttributes
@@ -39,7 +40,9 @@ internal class LoggerSpanExporter(private val storedIdentity: StoredIdentityAttr
         spans.forEachFast { span ->
             val instrumentationScopeInfo = span.instrumentationScopeInfo
             val resourceAttributes = storedIdentity.resourceAttributesIfRead(span.resource)
-            val attributes = storedIdentity.spanAttributesIfRead(span.attributes)
+            val attributes = SdkAssignedSession.withoutCaptureAttributes(
+                storedIdentity.spanAttributesIfRead(span.attributes)
+            )
 
             Logger.i(TAG) {
                 buildString {

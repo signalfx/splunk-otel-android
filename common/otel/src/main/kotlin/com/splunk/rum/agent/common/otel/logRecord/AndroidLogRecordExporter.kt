@@ -55,7 +55,8 @@ internal class AndroidLogRecordExporter(
     private val jobManager: IJobManager,
     private val jobIdStorage: JobIdStorage,
     private val crashSpanGate: CrashSpanGate? = null,
-    private val spanInterceptor: ((SpanData) -> SpanData?)? = null
+    private val spanInterceptor: ((SpanData) -> SpanData?)? = null,
+    private val requireCapturedLogSession: Boolean = false
 ) : LogRecordExporter {
 
     override fun export(logs: MutableCollection<LogRecordData>): CompletableResultCode {
@@ -119,8 +120,21 @@ internal class AndroidLogRecordExporter(
             } else {
                 null
             }
+            val capturedId = log.attributes.get(SdkAssignedSession.CAPTURED_LOG_ID_KEY)
+            val capturedSession = capturedId?.takeIf { it.isNotEmpty() }?.let {
+                SdkAssignedSession(
+                    it,
+                    log.attributes.get(SdkAssignedSession.CAPTURED_LOG_PREVIOUS_ID_KEY)?.takeIf(String::isNotEmpty)
+                )
+            }
+            val assignment = startupSession ?: capturedSession
             val parentContext = Context.current().let { context ->
-                startupSession?.let { context.with(SdkAssignedSession.CONTEXT_KEY, it) } ?: context
+                when {
+                    assignment != null -> context.with(SdkAssignedSession.CONTEXT_KEY, assignment)
+                    capturedId != null || requireCapturedLogSession ->
+                        context.with(SdkAssignedSession.NO_SESSION_CONTEXT_KEY, true)
+                    else -> context
+                }
             }
             val activeSpan = Span.fromContextOrNull(parentContext)
 
@@ -144,7 +158,16 @@ internal class AndroidLogRecordExporter(
 
                 log.attributes.asMap().forEach attrs@{ (key, value) ->
                     if (key.key == GlobalRumConstants.LOG_EVENT_NAME_KEY.key ||
-                        key == SdkAssignedSession.LIFECYCLE_LOG_KEY
+                        key == SdkAssignedSession.LIFECYCLE_LOG_KEY ||
+                        key == SdkAssignedSession.CAPTURED_LOG_ID_KEY ||
+                        key == SdkAssignedSession.CAPTURED_LOG_PREVIOUS_ID_KEY ||
+                        (
+                            assignment != null &&
+                                (
+                                    key == GlobalRumConstants.SESSION_ID_KEY ||
+                                        key == GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
+                                    )
+                            )
                     ) {
                         return@attrs
                     }
