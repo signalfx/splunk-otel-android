@@ -2,15 +2,26 @@ package plugins
 
 import Configurations
 import Dependencies
+import com.android.build.api.variant.LibraryAndroidComponentsExtension
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.tasks.testing.Test
 import org.gradle.kotlin.dsl.apply
+import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.withType
 
 class ConfigAndroidLibrary : Plugin<Project> by local plugin {
     apply<ConfigLint>()
     apply<ConfigJacoco>()
+
+    if (providers.gradleProperty("splunk.startupAndroidTestOnly").orNull == "true" &&
+        path != ":integration:startup"
+    ) {
+        // AGP reads test lint models from dependencies, even for tests that do not run.
+        extensions.configure<LibraryAndroidComponentsExtension> {
+            beforeVariants { it.enableAndroidTest = false }
+        }
+    }
 
     tasks.withType<Test> {
         systemProperty(
