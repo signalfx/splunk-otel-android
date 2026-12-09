@@ -437,6 +437,52 @@ class SplunkRumAgentCoreTest {
     }
 
     @Test
+    fun `signals near the attribute limit keep their captured session`() {
+        val a = SdkAssignedSession("session-a", null)
+        var current: SdkAssignedSession? = a
+        val intercepted = CopyOnWriteArrayList<SpanData>()
+        `when`(mockSessionManager.sessionListeners).thenReturn(mutableSetOf())
+        `when`(mockSessionManager.currentStartupSession()).thenAnswer { current }
+        `when`(mockSessionManager.captureSessionAndTrackActivity()).thenAnswer { current }
+        `when`(mockAgentConfig.spanInterceptor).thenReturn { span ->
+            intercepted += span
+            span
+        }
+        val globalAttributes = MutableAttributes().apply { repeat(6) { this["global.$it"] = "value" } }
+        val sdk = installSplunkRumAgent(globalAttributes = globalAttributes) as OpenTelemetrySdk
+        val tracer = sdk.getTracer("test")
+
+        // With the global attributes, each signal reaches the default limit of 128 before the SDK adds
+        // session.id and its capture marker.
+        tracer.spanBuilder("span.near-limit")
+            .apply { repeat(121) { setAttribute("attr.$it", "value") } }
+            .startSpan()
+            .end()
+        sdk.sdkLoggerProvider.get("custom").logRecordBuilder()
+            .setAttribute(LOG_EVENT_NAME_KEY, "log.near-limit")
+            .apply { repeat(121) { setAttribute(AttributeKey.stringKey("attr.$it"), "value") } }
+            .emit()
+        current = null
+        tracer.spanBuilder("span.gap-saturated")
+            .setAttribute(SESSION_ID_KEY, "customer-id")
+            .apply { repeat(200) { setAttribute("attr.$it", "value") } }
+            .startSpan()
+            .end()
+        assertTrue(sdk.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+
+        val payloads = testStorageDir.walk().filter { it.isFile }
+            .map { String(it.readBytes(), Charsets.ISO_8859_1) }.toList()
+        for (name in listOf("span.near-limit", "log.near-limit")) {
+            assertEquals(name, a.id, intercepted.single { it.name == name }.attributes.get(SESSION_ID_KEY))
+            assertEquals(name, 1, payloads.count { it.contains(name) })
+        }
+        assertEquals(1, intercepted.count { it.name == "span.gap-saturated" })
+        assertFalse(payloads.any { it.contains("span.gap-saturated") })
+        assertFalse(payloads.any { it.contains("splunk.agent.internal.") })
+    }
+
+    @Test
     fun `the screen added at log emit is preserved in storage after navigation`() {
         val session = SdkAssignedSession("session-a", null)
         `when`(mockSessionManager.sessionListeners).thenReturn(mutableSetOf())

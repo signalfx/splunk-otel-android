@@ -121,6 +121,11 @@ internal object SplunkRumAgentCore {
                 sessionManager.allowBackgroundSessionCreation ||
                     (!assignment.isNullOrEmpty() && it.attributes.get(SESSION_ID_KEY) == assignment)
             }
+            if (candidate != null && acceptedSpan == null && assignment == null &&
+                exportedSpan.totalAttributeCount > exportedSpan.attributes.size()
+            ) {
+                Logger.d(TAG, "Dropped span '${exportedSpan.name}': the attribute limit removed its session capture")
+            }
             acceptedSpan?.attributes?.get(SESSION_ID_KEY)?.let(agentIntegration::emitSessionStartIfPending)
             acceptedSpan
         }

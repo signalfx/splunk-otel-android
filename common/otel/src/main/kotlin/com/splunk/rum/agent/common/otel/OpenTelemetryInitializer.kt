@@ -30,11 +30,13 @@ import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
 import io.opentelemetry.context.propagation.ContextPropagators
 import io.opentelemetry.context.propagation.TextMapPropagator
 import io.opentelemetry.sdk.OpenTelemetrySdk
+import io.opentelemetry.sdk.logs.LogLimits
 import io.opentelemetry.sdk.logs.LogRecordProcessor
 import io.opentelemetry.sdk.logs.SdkLoggerProvider
 import io.opentelemetry.sdk.logs.export.BatchLogRecordProcessor
 import io.opentelemetry.sdk.resources.Resource
 import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.SpanLimits
 import io.opentelemetry.sdk.trace.SpanProcessor
 import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor
@@ -43,7 +45,7 @@ class OpenTelemetryInitializer(
     application: Application,
     agentStorage: IAgentStorage,
     spanInterceptor: ((SpanData) -> SpanData?)? = null,
-    requireCapturedLogSession: Boolean = false
+    private val requireCapturedLogSession: Boolean = false
 ) {
     private var resource: Resource
 
@@ -115,6 +117,14 @@ class OpenTelemetryInitializer(
         val builder = SdkTracerProvider.builder()
             .setResource(resource)
 
+        if (requireCapturedLogSession) {
+            builder.setSpanLimits(
+                SpanLimits.getDefault().toBuilder()
+                    .setMaxNumberOfAttributes(SpanLimits.getDefault().maxNumberOfAttributes + SESSION_ATTRIBUTE_RESERVE)
+                    .build()
+            )
+        }
+
         spanProcessors.forEach { builder.addSpanProcessor(it) }
 
         return builder.build()
@@ -123,6 +133,13 @@ class OpenTelemetryInitializer(
     private fun createLoggerProvider(): SdkLoggerProvider {
         val builder = SdkLoggerProvider.builder()
             .setResource(AppInstallationIdResource.remove(resource))
+
+        if (requireCapturedLogSession) {
+            val logLimits = LogLimits.getDefault().toBuilder()
+                .setMaxNumberOfAttributes(LogLimits.getDefault().maxNumberOfAttributes + SESSION_ATTRIBUTE_RESERVE)
+                .build()
+            builder.setLogLimits { logLimits }
+        }
 
         logRecordProcessors.forEach { builder.addLogRecordProcessor(it) }
 
@@ -136,5 +153,14 @@ class OpenTelemetryInitializer(
             W3CBaggagePropagator.getInstance()
         )
         return ContextPropagators.create(propagator)
+    }
+
+    private companion object {
+        /**
+         * Extra attribute room for the session ID, previous session ID, and two internal capture markers that the
+         * SDK adds after the app's own attributes when background session creation is disabled. Without it, a
+         * signal near the default limit keeps `session.id` but loses its capture marker and is discarded.
+         */
+        const val SESSION_ATTRIBUTE_RESERVE = 4
     }
 }
