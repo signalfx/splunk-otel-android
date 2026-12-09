@@ -6,6 +6,7 @@ import java.net.InetAddress
 plugins {
     id("com.android.application")
     id("kotlin-android")
+    id("net.bytebuddy.byte-buddy-gradle-plugin") version Dependencies.bytebuddyVersion apply false
     // Uncomment this to test mapping file plugin
     //id("com.splunk.rum-mapping-file-plugin") version "2.1.4-SNAPSHOT"
 }
