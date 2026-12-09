@@ -1,0 +1,10 @@
+gradle.projectsEvaluated {
+    def failure = rootProject.tasks.register('verifyContinueFailure') {
+        doLast {
+            throw new GradleException('DEMRUM-7269 intentional failure before Navigation')
+        }
+    }
+    rootProject.project(':integration:navigation').tasks.named('connectedDebugAndroidTest') {
+        mustRunAfter(failure)
+    }
+}
