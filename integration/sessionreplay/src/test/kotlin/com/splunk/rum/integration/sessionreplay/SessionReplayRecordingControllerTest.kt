@@ -46,7 +46,6 @@ class SessionReplayRecordingControllerTest {
         controller.start()
         assertEquals(emptyList<String>(), actions)
         controller.sessionStarted("a")
-        controller.start()
         controller.sessionEnded("a")
         controller.sessionEnded("a")
         controller.sessionStarted("b")
@@ -56,6 +55,30 @@ class SessionReplayRecordingControllerTest {
             listOf("sampled-out=false", "start", "stop", "sampled-out=false", "sampled-out=false", "start"),
             actions
         )
+    }
+
+    @Test
+    fun `explicit start retries after the recorder fails to start`() {
+        var storageAvailable = false
+        var isRecording = false
+        val controller = SessionReplayRecordingController(
+            {
+                if (storageAvailable) isRecording = true
+            },
+            { isRecording = false },
+            { actions += "split" },
+            {}
+        )
+        controller.install("a") { true }
+        controller.start()
+        assertEquals(false, isRecording)
+
+        storageAvailable = true
+        controller.start()
+        assertEquals(true, isRecording)
+
+        controller.sessionEnded("a")
+        assertEquals(false, isRecording)
     }
 
     @Test

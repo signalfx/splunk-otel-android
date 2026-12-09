@@ -26,7 +26,7 @@ internal class SessionReplayRecordingController(
     private var shouldRecord: (() -> Boolean)? = null
     private var sessionId: String? = null
     private var sampledIn = false
-    private var recording = false
+    private var recorderStartRequested = false
     private var requested = false
 
     @Synchronized
@@ -60,7 +60,7 @@ internal class SessionReplayRecordingController(
         onSamplingChanged(!sampledIn)
         when {
             !sampledIn -> pauseRecorder()
-            recording -> splitChunk()
+            recorderStartRequested -> splitChunk()
             else -> resumeIfRequested()
         }
     }
@@ -75,14 +75,15 @@ internal class SessionReplayRecordingController(
     }
 
     private fun resumeIfRequested() {
-        if (!requested || !sampledIn || recording) return
+        if (!requested || !sampledIn) return
+        // Let the recorder handle repeated starts so the app can retry after a failed attempt.
         startRecorder()
-        recording = true
+        recorderStartRequested = true
     }
 
     private fun pauseRecorder() {
-        if (!recording) return
-        recording = false
+        if (!recorderStartRequested) return
+        recorderStartRequested = false
         stopRecorder()
     }
 }
