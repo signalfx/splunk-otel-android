@@ -1,0 +1,88 @@
+/*
+ * Copyright 2025 Splunk Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.splunk.rum.integration.sessionreplay
+
+/** Keeps app requests and session changes in order. */
+internal class SessionReplayRecordingController(
+    private val startRecorder: () -> Unit,
+    private val stopRecorder: () -> Unit,
+    private val splitChunk: () -> Unit,
+    private val onSamplingChanged: (Boolean) -> Unit
+) {
+    private var shouldRecord: (() -> Boolean)? = null
+    private var sessionId: String? = null
+    private var sampledIn = false
+    private var recording = false
+    private var requested = false
+
+    @Synchronized
+    fun install(restoredSessionId: String?, shouldRecord: () -> Boolean) {
+        this.shouldRecord = shouldRecord
+        sessionId = sessionId ?: restoredSessionId
+        if (sessionId != null) applySampling(shouldRecord)
+    }
+
+    @Synchronized
+    fun start() {
+        requested = true
+        resumeIfRequested()
+    }
+
+    @Synchronized
+    fun stop() {
+        requested = false
+        pauseRecorder()
+    }
+
+    @Synchronized
+    fun sessionStarted(id: String) {
+        if (sessionId == id) return
+        sessionId = id
+        shouldRecord?.let(::applySampling)
+    }
+
+    private fun applySampling(shouldRecord: () -> Boolean) {
+        sampledIn = shouldRecord()
+        onSamplingChanged(!sampledIn)
+        when {
+            !sampledIn -> pauseRecorder()
+            recording -> splitChunk()
+            else -> resumeIfRequested()
+        }
+    }
+
+    @Synchronized
+    fun sessionEnded(id: String) {
+        if (sessionId != id) return
+        sessionId = null
+        sampledIn = false
+        pauseRecorder()
+        onSamplingChanged(false)
+    }
+
+    private fun resumeIfRequested() {
+        if (!requested || !sampledIn || recording) return
+        startRecorder()
+        recording = true
+    }
+
+    private fun pauseRecorder() {
+        if (!recording) return
+        recording = false
+        stopRecorder()
+    }
+}

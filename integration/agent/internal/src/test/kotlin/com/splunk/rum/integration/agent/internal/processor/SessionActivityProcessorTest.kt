@@ -21,6 +21,7 @@ import com.splunk.rum.integration.agent.internal.RumConstants
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.context.Context
+import io.opentelemetry.sdk.common.InstrumentationScopeInfo
 import io.opentelemetry.sdk.logs.ReadWriteLogRecord
 import io.opentelemetry.sdk.logs.data.LogRecordData
 import io.opentelemetry.sdk.trace.ReadWriteSpan
@@ -81,6 +82,7 @@ class SessionActivityProcessorTest {
         val logRecordData = mock(LogRecordData::class.java)
         `when`(logRecord.toLogRecordData()).thenReturn(logRecordData)
         `when`(logRecordData.attributes).thenReturn(attributes)
+        `when`(logRecordData.instrumentationScopeInfo).thenReturn(InstrumentationScopeInfo.create("SplunkRum"))
         return logRecord
     }
 

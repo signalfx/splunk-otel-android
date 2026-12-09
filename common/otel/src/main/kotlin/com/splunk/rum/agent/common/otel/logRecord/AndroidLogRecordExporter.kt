@@ -21,6 +21,7 @@ import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.extensions.createZeroLengthSpan
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
+import com.splunk.rum.agent.common.otel.internal.SessionReplayLogSession
 import com.splunk.rum.agent.common.otel.internal.withAppInstallationId
 import com.splunk.rum.agent.common.otel.span.CrashSpanGate
 import com.splunk.rum.agent.common.storage.IAgentStorage
@@ -28,6 +29,7 @@ import com.splunk.rum.common.job.IJobManager
 import com.splunk.rum.common.job.JobIdStorage
 import com.splunk.rum.common.job.JobResult
 import com.splunk.rum.common.logger.Logger
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.api.trace.SpanBuilder
 import io.opentelemetry.api.trace.SpanKind
@@ -59,11 +61,28 @@ internal class AndroidLogRecordExporter(
 ) : LogRecordExporter {
 
     override fun export(logs: MutableCollection<LogRecordData>): CompletableResultCode {
-        val sessionReplayLogs =
-            logs.filter {
-                it.instrumentationScopeInfo.name ==
-                    GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME
+        val sessionReplayLogs = logs.mapNotNull { log ->
+            if (log.instrumentationScopeInfo.name != GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME) {
+                return@mapNotNull null
             }
+            val id = log.attributes.get(SessionReplayLogSession.VALIDATED_ID)
+            if (id.isNullOrEmpty() || log.attributes.get(GlobalRumConstants.SESSION_ID_KEY) != id) {
+                return@mapNotNull null
+            }
+            val attributes = log.attributes.toBuilder().remove(SessionReplayLogSession.VALIDATED_ID).build()
+            val extended = log as? ExtendedLogRecordData
+            if (extended == null) {
+                object : LogRecordData by log {
+                    override fun getAttributes(): Attributes = attributes
+                    override fun getTotalAttributeCount(): Int = log.totalAttributeCount - 1
+                }
+            } else {
+                object : ExtendedLogRecordData by extended {
+                    override fun getAttributes(): Attributes = attributes
+                    override fun getTotalAttributeCount(): Int = log.totalAttributeCount - 1
+                }
+            }
+        }
         val generalLogs =
             logs.filter {
                 it.instrumentationScopeInfo.name !=

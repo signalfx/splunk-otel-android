@@ -133,7 +133,8 @@ internal object SplunkRumAgentCore {
             .addLogRecordProcessor(SessionActivityLogProcessor(sessionManager))
             // Session Replay module is special case of Log Records that are NOT converted to Spans.
             .addLogRecordProcessor(
-                SessionReplaySessionIdLogProcessor(sessionManager) { sessionId ->
+                SessionReplaySessionIdLogProcessor { sessionId ->
+                    sessionManager.trackSessionActivity(sessionId)
                     agentIntegration.emitSessionStartIfPending(sessionId)
                 }
             )
