@@ -6,7 +6,7 @@ gradle_exit=0
 ./gradlew :integration:startup:connectedDebugAndroidTest \
     -Pandroid.experimental.library.desugarAndroidTest=true \
     -Psplunk.startupAndroidTestOnly=true || gradle_exit=$?
-./gradlew connectedDebugAndroidTest \
+./gradlew connectedDebugAndroidTest --continue \
     -x :integration:startup:connectedDebugAndroidTest || gradle_exit=$?
 
 # Stop crashpad_handler so emulator shutdown does not hang. Its name is too
