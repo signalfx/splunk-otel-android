@@ -159,6 +159,13 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
 
             val instance = SplunkOpenTelemetrySdk.instance ?: return false
 
+            val sessionId = sessionManager.sessionId(metadata.startUnixMs)
+
+            if (sessionId == null) {
+                Logger.w(TAG, "onData() - No session found for data starting at ${metadata.startUnixMs}, dropping it")
+                return false
+            }
+
             val index = timeIndex.getAt(metadata.startUnixMs.toInstant()) ?: 1
             timeIndex.putAt((metadata.endUnixMs - 1).toInstant(), index + 1)
 
@@ -183,8 +190,6 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
                 .setTimestamp(metadata.startUnixMs, TimeUnit.MILLISECONDS)
                 .setAllAttributes(attributes)
                 .emit()
-
-            val sessionId = sessionManager.sessionId(metadata.startUnixMs)
 
             if (!isRecordingForSessions.contains(sessionId)) {
                 isRecordingForSessions.add(sessionId)
