@@ -347,6 +347,34 @@ class SplunkSessionManagerTest {
     }
 
     @Test
+    fun `sessionId for timestamp is not broken by a session created during the lookup`() {
+        val storageExecutor = Executors.newSingleThreadExecutor()
+        val creator = Executors.newSingleThreadExecutor()
+        lateinit var manager: SplunkSessionManager
+        var createdDuringLookup: String? = null
+
+        val persisted = mock(SessionId::class.java)
+        `when`(persisted.id).thenReturn("persisted")
+        `when`(persisted.validFrom).thenAnswer {
+            if (createdDuringLookup == null) {
+                createdDuringLookup = creator.submit<String> { manager.sessionId }.get(5, TimeUnit.SECONDS)
+            }
+            100L
+        }
+        val (storage, _) = storageMock(sessionIds = listOf(persisted, SessionId("later", 200)))
+        manager = SplunkSessionManager(storage, storageExecutor)
+
+        try {
+            assertEquals("persisted", manager.sessionId(150))
+            assertNotNull("a session should be created during the lookup", createdDuringLookup)
+            assertEquals(createdDuringLookup, manager.sessionId(System.currentTimeMillis()))
+        } finally {
+            storageExecutor.awaitQueuedTasks()
+            creator.shutdown()
+        }
+    }
+
+    @Test
     fun `sessionStart of a session restored from storage comes from persisted history`() {
         val now = System.currentTimeMillis()
         val expectedSessionStart = now - 1_000
