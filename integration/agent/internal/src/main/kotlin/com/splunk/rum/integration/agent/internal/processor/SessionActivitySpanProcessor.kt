@@ -39,7 +39,7 @@ class SessionActivitySpanProcessor(private val sessionManager: ISplunkSessionMan
 
         val assigned = parentContext.get(SdkAssignedSession.CONTEXT_KEY)
         if (assigned != null) {
-            // Converted logs already counted when they were emitted.
+            // A span made from a log was already counted as activity when the log was recorded.
             if (span.name == APP_START_SPAN_NAME || span.name == APP_START_INSTALL_SPAN_NAME) {
                 sessionManager.trackSessionActivity(assigned.id)
             }

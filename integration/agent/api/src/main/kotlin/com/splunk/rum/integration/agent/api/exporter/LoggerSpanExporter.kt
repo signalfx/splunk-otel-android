@@ -40,7 +40,7 @@ internal class LoggerSpanExporter(private val storedIdentity: StoredIdentityAttr
         spans.forEachFast { span ->
             val instrumentationScopeInfo = span.instrumentationScopeInfo
             val resourceAttributes = storedIdentity.resourceAttributesIfRead(span.resource)
-            val attributes = SdkAssignedSession.withoutCaptureAttributes(
+            val attributes = SdkAssignedSession.prepareSessionAttributesForExport(
                 storedIdentity.spanAttributesIfRead(span.attributes)
             )
 

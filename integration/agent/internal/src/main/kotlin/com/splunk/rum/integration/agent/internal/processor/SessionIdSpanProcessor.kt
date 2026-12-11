@@ -26,10 +26,17 @@ import io.opentelemetry.sdk.trace.ReadWriteSpan
 import io.opentelemetry.sdk.trace.ReadableSpan
 import io.opentelemetry.sdk.trace.SpanProcessor
 
+/**
+ * Sets `session.id` and `session.previous_id` on each span when it starts.
+ *
+ * With background session creation disabled, it also stores the assignment in the span's internal session
+ * attributes (see [SdkAssignedSession]), so the export step can keep the span with this session, or drop it if it
+ * has none.
+ */
 class SessionIdSpanProcessor(private val sessionManager: ISplunkSessionManager) : SpanProcessor {
     override fun onStart(parentContext: Context, span: ReadWriteSpan) {
         if (parentContext.get(SdkAssignedSession.NO_SESSION_CONTEXT_KEY) == true) {
-            if (!sessionManager.allowBackgroundSessionCreation) captureAssignment(span, null)
+            if (!sessionManager.allowBackgroundSessionCreation) writeSessionAssignment(span, null)
             return
         }
         val assigned = parentContext.get(SdkAssignedSession.CONTEXT_KEY)
@@ -40,7 +47,7 @@ class SessionIdSpanProcessor(private val sessionManager: ISplunkSessionManager) 
 
         val currentSession = sessionManager.currentStartupSession()
         if (!sessionManager.allowBackgroundSessionCreation) {
-            if (currentSession == null) captureAssignment(span, null) else assignSpanSession(span, currentSession)
+            if (currentSession == null) writeSessionAssignment(span, null) else assignSpanSession(span, currentSession)
             return
         }
 
@@ -61,11 +68,12 @@ class SessionIdSpanProcessor(private val sessionManager: ISplunkSessionManager) 
         span.setAttribute(SESSION_ID_KEY, session.id)
         span.setAttribute(PREVIOUS_SESSION_ID_KEY, session.previousId)
         if (!sessionManager.allowBackgroundSessionCreation) {
-            captureAssignment(span, session)
+            writeSessionAssignment(span, session)
         }
     }
 
-    private fun captureAssignment(span: ReadWriteSpan, session: SdkAssignedSession?) {
+    /** Stores the assigned session in the internal session attributes. Empty values mean the span has no session. */
+    private fun writeSessionAssignment(span: ReadWriteSpan, session: SdkAssignedSession?) {
         span.setAttribute(SdkAssignedSession.CAPTURED_SPAN_ID_KEY, session?.id.orEmpty())
         span.setAttribute(SdkAssignedSession.CAPTURED_SPAN_PREVIOUS_ID_KEY, session?.previousId.orEmpty())
     }

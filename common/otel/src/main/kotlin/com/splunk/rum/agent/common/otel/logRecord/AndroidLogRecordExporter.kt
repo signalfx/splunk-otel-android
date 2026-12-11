@@ -49,6 +49,9 @@ import java.util.concurrent.TimeUnit
  *
  * @param crashSpanGate keeps crash spans, which this exporter writes to storage itself, out of the batch span
  * processor. Without it, the batch span processor can export a second copy of a crash span.
+ * @param dropTelemetryWithoutSession true when background session creation is disabled. A log that was not assigned
+ * a session is then skipped here, instead of being turned into a span that would be dropped later. That includes a
+ * log whose session assignment the SDK can't verify (see [SdkAssignedSession]).
  */
 internal class AndroidLogRecordExporter(
     private val agentStorage: IAgentStorage,
@@ -56,7 +59,7 @@ internal class AndroidLogRecordExporter(
     private val jobIdStorage: JobIdStorage,
     private val crashSpanGate: CrashSpanGate? = null,
     private val spanInterceptor: ((SpanData) -> SpanData?)? = null,
-    private val requireCapturedLogSession: Boolean = false
+    private val dropTelemetryWithoutSession: Boolean = false
 ) : LogRecordExporter {
 
     override fun export(logs: MutableCollection<LogRecordData>): CompletableResultCode {
@@ -120,19 +123,38 @@ internal class AndroidLogRecordExporter(
             } else {
                 null
             }
-            val capturedId = log.attributes.get(SdkAssignedSession.CAPTURED_LOG_ID_KEY)
-            val capturedSession = capturedId?.takeIf { it.isNotEmpty() }?.let {
-                SdkAssignedSession(
-                    it,
-                    log.attributes.get(SdkAssignedSession.CAPTURED_LOG_PREVIOUS_ID_KEY)?.takeIf(String::isNotEmpty)
-                )
+            // The session the SDK assigned when the log was recorded, from the internal session attributes.
+            val assignedId = log.attributes.get(SdkAssignedSession.CAPTURED_LOG_ID_KEY)
+            val assignedPreviousId = log.attributes.get(SdkAssignedSession.CAPTURED_LOG_PREVIOUS_ID_KEY)
+            val assignment = startupSession ?: if (dropTelemetryWithoutSession) {
+                SdkAssignedSession.resolveSessionAssignment(assignedId, assignedPreviousId)
+            } else {
+                assignedId?.takeIf { it.isNotEmpty() }?.let {
+                    SdkAssignedSession(it, assignedPreviousId?.takeIf(String::isNotEmpty))
+                }
             }
-            val assignment = startupSession ?: capturedSession
+            // With background session creation disabled, a log without a session would only be dropped after it
+            // becomes a span, so skip it now. Crash logs take this path too.
+            if (dropTelemetryWithoutSession && assignment == null) {
+                if (SdkAssignedSession.isSessionAssignmentMissing(assignedId, assignedPreviousId)) {
+                    SdkAssignedSession.warnUnverifiedAssignmentDropped(
+                        kind = "log",
+                        name = spanName,
+                        exceededAttributeLimit = log.totalAttributeCount > log.attributes.size()
+                    )
+                }
+                return@forEach
+            }
+
+            // Tell the new span which session to use. SessionIdSpanProcessor reads this when the span starts.
             val parentContext = Context.current().let { context ->
                 when {
+                    // Use the log's session, even if that session ended before this export.
                     assignment != null -> context.with(SdkAssignedSession.CONTEXT_KEY, assignment)
-                    capturedId != null || requireCapturedLogSession ->
-                        context.with(SdkAssignedSession.NO_SESSION_CONTEXT_KEY, true)
+                    // The log was recorded while no session was active, so the span must not get the current
+                    // session either. Only possible with background session creation enabled.
+                    assignedId != null -> context.with(SdkAssignedSession.NO_SESSION_CONTEXT_KEY, true)
+                    // The log has no internal session attributes, so the span gets the current session as usual.
                     else -> context
                 }
             }

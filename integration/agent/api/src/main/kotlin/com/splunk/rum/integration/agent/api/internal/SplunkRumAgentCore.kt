@@ -103,28 +103,46 @@ internal object SplunkRumAgentCore {
 
         val agentIntegration = AgentIntegration.obtainInstance(application)
 
-        // Resolve the pending user ID before the customer interceptor sees the span.
-        // With background session creation enabled, release session.start after the first accepted span.
-        val userIdAndSessionStartInterceptor: (SpanData) -> SpanData? = { exportedSpan ->
-            val assignment = exportedSpan.attributes.get(SdkAssignedSession.CAPTURED_SPAN_ID_KEY)
+        // Every span passes through here on its way to storage. In order:
+        // 1. If background session creation is disabled, drop a span that was not assigned a session, or whose
+        //    assignment the SDK cannot verify. This happens before the customer interceptor, so the interceptor
+        //    only sees spans that passed this check.
+        // 2. Fill in the user ID and remove the internal session attributes (see SdkAssignedSession).
+        // 3. Run the customer interceptor.
+        // 4. If background session creation is disabled, drop a span whose session.id the interceptor changed or
+        //    removed.
+        // 5. If background session creation is enabled, send session.start after the first span that is kept.
+        val userIdAndSessionStartInterceptor: (SpanData) -> SpanData? = interceptor@{ exportedSpan ->
+            val attributes = exportedSpan.attributes
+            val assignedId = attributes.get(SdkAssignedSession.CAPTURED_SPAN_ID_KEY)
+            val session = if (sessionManager.allowBackgroundSessionCreation) {
+                null
+            } else {
+                val assignedPreviousId = attributes.get(SdkAssignedSession.CAPTURED_SPAN_PREVIOUS_ID_KEY)
+                SdkAssignedSession.resolveSessionAssignment(assignedId, assignedPreviousId) ?: run {
+                    if (SdkAssignedSession.isSessionAssignmentMissing(assignedId, assignedPreviousId)) {
+                        SdkAssignedSession.warnUnverifiedAssignmentDropped(
+                            kind = "span",
+                            name = exportedSpan.name,
+                            exceededAttributeLimit = exportedSpan.totalAttributeCount > attributes.size()
+                        )
+                    }
+                    return@interceptor null
+                }
+            }
+
             val resolvedSpan = storedIdentity.withResolvedUserId(exportedSpan)
-            val spanData = if (assignment == null) {
+            val spanData = if (assignedId == null) {
                 resolvedSpan
             } else {
                 MutableSpanData(resolvedSpan).apply {
-                    setAttributes(SdkAssignedSession.withoutCaptureAttributes(resolvedSpan.attributes))
+                    setAttributes(SdkAssignedSession.prepareSessionAttributesForExport(resolvedSpan.attributes))
                 }
             }
             val interceptor = agentConfiguration.spanInterceptor
             val candidate = if (interceptor == null) spanData else interceptor(spanData)
             val acceptedSpan = candidate?.takeIf {
-                sessionManager.allowBackgroundSessionCreation ||
-                    (!assignment.isNullOrEmpty() && it.attributes.get(SESSION_ID_KEY) == assignment)
-            }
-            if (candidate != null && acceptedSpan == null && assignment == null &&
-                exportedSpan.totalAttributeCount > exportedSpan.attributes.size()
-            ) {
-                Logger.d(TAG, "Dropped span '${exportedSpan.name}': the attribute limit removed its session capture")
+                session == null || it.attributes.get(SESSION_ID_KEY) == session.id
             }
             acceptedSpan?.attributes?.get(SESSION_ID_KEY)?.let(agentIntegration::emitSessionStartIfPending)
             acceptedSpan
@@ -134,7 +152,7 @@ internal object SplunkRumAgentCore {
             application,
             storage,
             userIdAndSessionStartInterceptor,
-            requireCapturedLogSession = !sessionManager.allowBackgroundSessionCreation
+            dropTelemetryWithoutSession = !sessionManager.allowBackgroundSessionCreation
         )
             // The GlobalAttributeSpanProcessor must be registered first to ensure that global attributes
             // do not override internal agent attributes required by the backend.

@@ -48,6 +48,8 @@ import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager
 import com.splunk.rum.integration.agent.internal.user.IUserManager
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
+import io.opentelemetry.api.trace.SpanBuilder
+import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.OpenTelemetrySdk
 import io.opentelemetry.sdk.trace.data.SpanData
 import java.io.File
@@ -367,7 +369,7 @@ class SplunkRumAgentCoreTest {
     }
 
     @Test
-    fun `only telemetry with its captured session reaches storage across a gap`() {
+    fun `only telemetry recorded during a session reaches storage, including across a gap`() {
         val a = SdkAssignedSession("session-a", null)
         val b = SdkAssignedSession("session-b", a.id)
         var current: SdkAssignedSession? = null
@@ -392,7 +394,10 @@ class SplunkRumAgentCoreTest {
         ) as OpenTelemetrySdk
 
         fun emit(scope: String, name: String) {
-            sdk.sdkLoggerProvider.get(scope).logRecordBuilder().setAttribute(LOG_EVENT_NAME_KEY, name).emit()
+            sdk.sdkLoggerProvider.get(scope).logRecordBuilder()
+                .setAttribute(LOG_EVENT_NAME_KEY, name)
+                .setAttribute(SESSION_ID_KEY, "customer-id")
+                .emit()
         }
 
         val tracer = sdk.getTracer("test")
@@ -428,17 +433,21 @@ class SplunkRumAgentCoreTest {
         for (name in listOf("ordinary.in-a", "log.in-a", "crash.in-a", "ordinary.in-b", "log.in-b")) {
             assertEquals(name, 1, payloads.count { it.contains(name) })
         }
+        // Telemetry without a session is dropped before the customer interceptor, even with an app-supplied
+        // session.id, so an interceptor that relies on session.id never sees a span without one.
         for (name in listOf("ordinary.gap", "log.gap", "crash.gap")) {
-            assertEquals(name, 1, intercepted.count { it.name == name })
+            assertEquals(name, 0, intercepted.count { it.name == name })
             assertFalse(name, payloads.any { it.contains(name) })
         }
+        assertTrue(intercepted.all { it.attributes.get(SESSION_ID_KEY) in listOf(a.id, b.id) })
         assertFalse(payloads.any { it.contains("splunk.agent.internal.span.session_id") })
         assertFalse(payloads.any { it.contains("customer-id") })
     }
 
     @Test
-    fun `signals near the attribute limit keep their captured session`() {
+    fun `telemetry with too many attributes to keep its session is dropped instead of given a guessed session`() {
         val a = SdkAssignedSession("session-a", null)
+        val b = SdkAssignedSession("session-b", a.id)
         var current: SdkAssignedSession? = a
         val intercepted = CopyOnWriteArrayList<SpanData>()
         `when`(mockSessionManager.sessionListeners).thenReturn(mutableSetOf())
@@ -448,37 +457,46 @@ class SplunkRumAgentCoreTest {
             intercepted += span
             span
         }
-        val globalAttributes = MutableAttributes().apply { repeat(6) { this["global.$it"] = "value" } }
-        val sdk = installSplunkRumAgent(globalAttributes = globalAttributes) as OpenTelemetrySdk
+        val sdk = installSplunkRumAgent() as OpenTelemetrySdk
         val tracer = sdk.getTracer("test")
+        val earlier = System.currentTimeMillis() - 60_000
 
-        // With the global attributes, each signal reaches the default limit of 128 before the SDK adds
-        // session.id and its capture marker.
-        tracer.spanBuilder("span.near-limit")
-            .apply { repeat(121) { setAttribute("attr.$it", "value") } }
-            .startSpan()
-            .end()
-        sdk.sdkLoggerProvider.get("custom").logRecordBuilder()
-            .setAttribute(LOG_EVENT_NAME_KEY, "log.near-limit")
-            .apply { repeat(121) { setAttribute(AttributeKey.stringKey("attr.$it"), "value") } }
-            .emit()
-        current = null
-        tracer.spanBuilder("span.gap-saturated")
+        fun SpanBuilder.withAttributes(count: Int) = apply { repeat(count) { setAttribute("attr.$it", "value") } }
+        fun fullLog(name: String, timestamp: Long? = null) = sdk.sdkLoggerProvider.get("custom").logRecordBuilder()
+            .apply { timestamp?.let { setTimestamp(it, TimeUnit.MILLISECONDS) } }
+            .setAttribute(LOG_EVENT_NAME_KEY, name)
             .setAttribute(SESSION_ID_KEY, "customer-id")
-            .apply { repeat(200) { setAttribute("attr.$it", "value") } }
+            .apply { repeat(200) { setAttribute(AttributeKey.stringKey("attr.$it"), "value") } }
+            .emit()
+
+        // The default limit is 128 attributes. With 100, the SDK's own attributes still fit.
+        tracer.spanBuilder("span.fits").withAttributes(100).startSpan().end()
+        // With 200, the SDK's attributes are dropped, so the session is unknown.
+        tracer.spanBuilder("span.full-in-a").withAttributes(200).startSpan().end()
+        fullLog("log.full-in-a")
+        // Assigned to B, with a start time from before B began, the way App Start is reported.
+        current = b
+        tracer.spanBuilder("span.full-assigned-b")
+            .setParent(Context.current().with(SdkAssignedSession.CONTEXT_KEY, b))
+            .setStartTimestamp(earlier, TimeUnit.MILLISECONDS)
+            .withAttributes(200)
             .startSpan()
             .end()
+        // Recorded while no session was active, with a timestamp from when A was active.
+        current = null
+        fullLog("log.full-in-gap", timestamp = earlier)
         assertTrue(sdk.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
         assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
 
         val payloads = testStorageDir.walk().filter { it.isFile }
             .map { String(it.readBytes(), Charsets.ISO_8859_1) }.toList()
-        for (name in listOf("span.near-limit", "log.near-limit")) {
-            assertEquals(name, a.id, intercepted.single { it.name == name }.attributes.get(SESSION_ID_KEY))
-            assertEquals(name, 1, payloads.count { it.contains(name) })
+        assertEquals(a.id, intercepted.single { it.name == "span.fits" }.attributes.get(SESSION_ID_KEY))
+        assertEquals(1, payloads.count { it.contains("span.fits") })
+        for (name in listOf("span.full-in-a", "log.full-in-a", "span.full-assigned-b", "log.full-in-gap")) {
+            assertEquals(name, 0, intercepted.count { it.name == name })
+            assertFalse(name, payloads.any { it.contains(name) })
         }
-        assertEquals(1, intercepted.count { it.name == "span.gap-saturated" })
-        assertFalse(payloads.any { it.contains("span.gap-saturated") })
+        assertFalse(payloads.any { it.contains("customer-id") })
         assertFalse(payloads.any { it.contains("splunk.agent.internal.") })
     }
 
