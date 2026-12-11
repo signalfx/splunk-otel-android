@@ -201,14 +201,39 @@ class SplunkSessionManagerTest {
         assertEquals("latest", manager.sessionId(1_000))
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun `sessionId throws when no matching timestamp`() {
+    @Test
+    fun `sessionId returns null for a timestamp before every known session`() {
         val storage = storageMock(
             sessionIds = listOf(SessionId("only", 500))
         )
         val manager = SplunkSessionManager(storage.first)
 
-        manager.sessionId(100)
+        assertNull(manager.sessionId(100))
+    }
+
+    @Test
+    fun `sessionId returns null when a restored session is missing from empty history`() {
+        val now = System.currentTimeMillis()
+        val (storage, _) = storageMock(
+            sessionId = "restored-session",
+            sessionValidUntil = now + 60 * 60 * 1_000,
+            sessionValidUntilInBackground = now + 60 * 60 * 1_000
+        )
+        val manager = SplunkSessionManager(storage)
+
+        assertEquals("restored-session", manager.sessionId)
+        assertNull(manager.sessionId(now))
+    }
+
+    @Test
+    fun `sessionId returns null after the clock moves back before the only session`() {
+        val (storage, _) = storageMock()
+        val manager = SplunkSessionManager(storage)
+        val createdId = manager.sessionId
+        val sessionStart = manager.sessionStart
+
+        assertEquals(createdId, manager.sessionId(sessionStart))
+        assertNull(manager.sessionId(sessionStart - 60_000))
     }
 
     @Test
@@ -318,6 +343,34 @@ class SplunkSessionManagerTest {
             historyRead.countDown()
             storageExecutor.awaitQueuedTasks()
             caller.shutdown()
+        }
+    }
+
+    @Test
+    fun `sessionId for timestamp is not broken by a session created during the lookup`() {
+        val storageExecutor = Executors.newSingleThreadExecutor()
+        val creator = Executors.newSingleThreadExecutor()
+        lateinit var manager: SplunkSessionManager
+        var createdDuringLookup: String? = null
+
+        val persisted = mock(SessionId::class.java)
+        `when`(persisted.id).thenReturn("persisted")
+        `when`(persisted.validFrom).thenAnswer {
+            if (createdDuringLookup == null) {
+                createdDuringLookup = creator.submit<String> { manager.sessionId }.get(5, TimeUnit.SECONDS)
+            }
+            100L
+        }
+        val (storage, _) = storageMock(sessionIds = listOf(persisted, SessionId("later", 200)))
+        manager = SplunkSessionManager(storage, storageExecutor)
+
+        try {
+            assertEquals("persisted", manager.sessionId(150))
+            assertNotNull("a session should be created during the lookup", createdDuringLookup)
+            assertEquals(createdDuringLookup, manager.sessionId(System.currentTimeMillis()))
+        } finally {
+            storageExecutor.awaitQueuedTasks()
+            creator.shutdown()
         }
     }
 

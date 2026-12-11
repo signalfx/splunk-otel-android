@@ -18,6 +18,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Slow and frozen frame counts now use total Android frame duration, including time spent in layout and other rendering stages. Counts can shift after upgrading because they previously used only draw time.
 * Reduced SDK installation time by reading the stored anonymous user ID and app installation ID in the background instead of waiting for them during `install`.
 * Fixed a single crash from potentially being reported twice.
+* Fixed a crash (`IllegalArgumentException: No valid session for timestamp`) when Session Replay data started before every known session.
 
 ### Version 2.4.0 - 2026-10-13
 

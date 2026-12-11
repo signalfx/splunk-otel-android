@@ -50,7 +50,7 @@ interface ISplunkSessionManager {
     fun install(application: Application)
     fun trackSessionActivity()
     fun reset()
-    fun sessionId(timestamp: Long): String
+    fun sessionId(timestamp: Long): String?
 }
 
 object NoOpSplunkSessionManager : ISplunkSessionManager {
@@ -136,12 +136,10 @@ class SplunkSessionManager internal constructor(
         clearLastSession()
     }
 
-    override fun sessionId(timestamp: Long): String {
+    override fun sessionId(timestamp: Long): String? {
         val created = synchronized(this) { createdSessionIds.toList() }
 
-        return (created.latestValidAt(timestamp) ?: persistedSessionIds.latestValidAt(timestamp))
-            ?.id
-            ?: throw IllegalArgumentException("No valid session for timestamp: $timestamp")
+        return (created.latestValidAt(timestamp) ?: persistedSessionIds.latestValidAt(timestamp))?.id
     }
 
     private fun List<SessionIdStorageData>.latestValidAt(timestamp: Long): SessionIdStorageData? =
