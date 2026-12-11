@@ -124,6 +124,15 @@ Add the following Gradle Plugins for automatic network request tracking:
 - `com.splunk.rum-okhttp3-auto-plugin`
 - `com.splunk.rum-httpurlconnection-auto-plugin`
 
+Apply them in your app module's `build.gradle.kts` file:
+```
+plugins {
+    id("com.android.application")
+    id("com.splunk.rum-okhttp3-auto-plugin") version "2.4.0"
+    id("com.splunk.rum-httpurlconnection-auto-plugin") version "2.4.0"
+}
+```
+
 ## Sample Application
 
 This repository includes a sample application ('app' module) that demonstrates most features of the Android RUM agent.
@@ -133,6 +142,37 @@ To use the sample app, configure the following properties in your global `gradle
 splunkRealm=<realm>
 splunkRumAccessToken=<a valid Splunk RUM access token for the realm>
 ```
+
+### HTTP instrumentation in the sample app
+
+The sample app can apply the OkHttp3 and HttpURLConnection auto-instrumentation plugins built from the repository
+sources: the plugins are compiled in `buildSrc` and use the agents from this repository, so nothing has to be
+published first. Without the auto-instrumentation, the OkHttp screen offers the OkHttp3 manual instrumentation and
+HttpURLConnection requests are not tracked.
+
+The auto-instrumentation from source is controlled by the `splunkHttpAutoInstrumentation` Gradle property:
+
+| Build                              | Default | Change it with                          |
+|------------------------------------|---------|-----------------------------------------|
+| CI (GitHub Actions sets `CI=true`) | On      | `-PsplunkHttpAutoInstrumentation=false` |
+| Local, including Android Studio    | Off     | `-PsplunkHttpAutoInstrumentation=true`  |
+
+It is off locally because the bytecode transformation makes incremental builds much slower. To keep it on in
+Android Studio, add `splunkHttpAutoInstrumentation=true` to your global `gradle.properties`.
+
+### Testing the published HTTP auto-instrumentation plugins
+
+To test the plugins the way a customer app applies them, with the plugins and agents from Maven Central:
+
+1. In `buildSrc/build.gradle.kts`, comment out the `kotlin { sourceSets ... }` block. Otherwise, the plugin classes
+   compiled from source are used instead of the published ones.
+2. In `app/build.gradle.kts`, uncomment the `com.splunk.rum-okhttp3-auto-plugin` and
+   `com.splunk.rum-httpurlconnection-auto-plugin` lines in the `plugins {}` block. They use the SDK version from
+   `Configurations.sdkVersionName`. To test plugins published by `./gradlew publishToMavenLocal`, append `-SNAPSHOT`.
+3. Keep the auto-instrumentation from source off. It is off locally by default; if you enabled it, pass
+   `-PsplunkHttpAutoInstrumentation=false`.
+
+If the build fails with `Could not find com.splunk:rum-okhttp3-auto-agent:null`, step 1 is missing.
 
 ## Set property for custom ContextStorageProvider (optional)
 
