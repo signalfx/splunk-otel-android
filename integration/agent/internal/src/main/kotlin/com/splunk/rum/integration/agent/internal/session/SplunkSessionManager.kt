@@ -177,6 +177,10 @@ class SplunkSessionManager internal constructor(
 
         return synchronized(this) {
             // Persisted start times alone cannot prove that a chunk avoided a gap.
+            // A chunk that ends after its session's cutoff is dropped, even when the next session began right away
+            // (a rotation without a gap). The recorder cannot split the open chunk at a rotation, so the last chunk of
+            // the earlier session, up to the recorder's 20 second chunk length, can be lost. Keeping it under that
+            // session instead could upload frames recorded after the next session began, which may be sampled out.
             val session = createdSessions.lastOrNull { it.data.validFrom <= start } ?: return@synchronized null
             val cutoff = session.replayEnd ?: replayDeadline(Long.MAX_VALUE)
             session.data.id.takeIf { end <= cutoff }

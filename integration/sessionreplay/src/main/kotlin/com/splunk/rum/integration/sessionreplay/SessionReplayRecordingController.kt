@@ -20,7 +20,11 @@ package com.splunk.rum.integration.sessionreplay
 internal class SessionReplayRecordingController(
     private val startRecorder: () -> Unit,
     private val stopRecorder: () -> Unit,
-    private val splitChunk: () -> Unit,
+    /**
+     * Starts a new chunk if the recorder has none open. It does not split a chunk that is already recording, so at a
+     * rotation without a gap the open chunk runs on until the recorder closes it.
+     */
+    private val startChunkIfIdle: () -> Unit,
     private val onSamplingChanged: (Boolean) -> Unit
 ) {
     private var shouldRecord: (() -> Boolean)? = null
@@ -60,7 +64,7 @@ internal class SessionReplayRecordingController(
         onSamplingChanged(!sampledIn)
         when {
             !sampledIn -> pauseRecorder()
-            recorderStartRequested -> splitChunk()
+            recorderStartRequested -> startChunkIfIdle()
             else -> resumeIfRequested()
         }
     }

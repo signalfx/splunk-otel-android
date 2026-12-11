@@ -25,7 +25,7 @@ class SessionReplayRecordingControllerTest {
     private val controller = SessionReplayRecordingController(
         { actions += "start" },
         { actions += "stop" },
-        { actions += "split" },
+        { actions += "start-chunk-if-idle" },
         { actions += "sampled-out=$it" }
     )
 
@@ -66,7 +66,7 @@ class SessionReplayRecordingControllerTest {
                 if (storageAvailable) isRecording = true
             },
             { isRecording = false },
-            { actions += "split" },
+            { actions += "start-chunk-if-idle" },
             {}
         )
         controller.install("a") { true }
@@ -107,11 +107,11 @@ class SessionReplayRecordingControllerTest {
     }
 
     @Test
-    fun `restored session can record and rotation without a gap splits the chunk`() {
+    fun `restored session can record and rotation without a gap asks for a chunk if idle`() {
         controller.install("a") { true }
         controller.start()
         controller.sessionStarted("b")
 
-        assertEquals(listOf("sampled-out=false", "start", "sampled-out=false", "split"), actions)
+        assertEquals(listOf("sampled-out=false", "start", "sampled-out=false", "start-chunk-if-idle"), actions)
     }
 }

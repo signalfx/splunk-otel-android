@@ -60,6 +60,7 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
     private val recorder = SessionReplayRecordingController(
         { SessionReplay.instance.start() },
         { SessionReplay.instance.stop() },
+        // newDataChunk() starts a chunk only when none is open. It does not split the open chunk.
         { SessionReplay.instance.newDataChunk() },
         ::updateSamplingStatus
     )
