@@ -20,7 +20,7 @@ import com.splunk.rum.agent.common.otel.RumConstants
 import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.extensions.createZeroLengthSpan
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
-import com.splunk.rum.agent.common.otel.internal.withAppInstallationId
+import com.splunk.rum.agent.common.otel.internal.withStoredAppResource
 import com.splunk.rum.agent.common.otel.span.CrashSpanGate
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.common.job.IJobManager
@@ -199,7 +199,7 @@ internal class AndroidLogRecordExporter(
     private fun storeCrashSpan(span: ReadableSpan) {
         val crashSpanId = UUID.randomUUID().toString()
         val written = try {
-            val acceptedSpan = interceptCrashSpan(span.toSpanData().withAppInstallationId(agentStorage)) ?: return
+            val acceptedSpan = interceptCrashSpan(span.toSpanData().withStoredAppResource(agentStorage)) ?: return
             val payload = ByteArrayOutputStream().use {
                 TraceRequestMarshaler.create(listOf(acceptedSpan)).writeBinaryTo(it)
                 it.toByteArray()

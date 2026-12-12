@@ -13,8 +13,9 @@ internal object AgentResource {
     private const val FALLBACK_VERSION = "0.0.0"
 
     private const val KEY_APP = "app"
-    private const val KEY_APP_VERSION = "app.version"
+    internal const val KEY_APP_VERSION = "app.version"
     internal const val KEY_APP_INSTALLATION_ID = "app.installation.id"
+    internal const val KEY_APP_PREVIOUS_VERSION = "app.previous_version"
     private const val KEY_DEPLOYMENT_ENVIRONMENT = "deployment.environment.name"
     private const val KEY_RUM_SDK_VERSION = "rum.sdk.version"
     private const val KEY_DEVICE_ID = "device.id"
@@ -37,21 +38,27 @@ internal object AgentResource {
     internal fun allResource(
         context: Context,
         appInstallationID: String,
+        appPreviousVersion: String?,
         agentConfiguration: AgentConfiguration
     ): Resource = Resource
         .getDefault()
-        .merge(agentConfigResource(context, appInstallationID, agentConfiguration))
+        .merge(agentConfigResource(context, appInstallationID, appPreviousVersion, agentConfiguration))
         .merge(buildResource())
         .merge(sessionReplayResource())
 
     private fun agentConfigResource(
         context: Context,
         appInstallationID: String,
+        appPreviousVersion: String?,
         agentConfiguration: AgentConfiguration
     ): Resource = Resource.empty().toBuilder()
         .put(KEY_APP, agentConfiguration.appName)
         .put(KEY_APP_VERSION, agentConfiguration.appVersion ?: context.appVersion ?: FALLBACK_VERSION)
         .put(KEY_APP_INSTALLATION_ID, appInstallationID)
+        .apply {
+            // Omitted rather than emitted as an empty string when there is no previous version.
+            if (!appPreviousVersion.isNullOrBlank()) put(KEY_APP_PREVIOUS_VERSION, appPreviousVersion)
+        }
         .put(KEY_DEPLOYMENT_ENVIRONMENT, agentConfiguration.deploymentEnvironment)
         .build()
 

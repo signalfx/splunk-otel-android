@@ -47,6 +47,7 @@ import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager
 import com.splunk.rum.integration.agent.internal.user.IUserManager
 import io.opentelemetry.api.OpenTelemetry
+import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.sdk.logs.export.SimpleLogRecordProcessor
 import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor
@@ -69,7 +70,7 @@ internal object SplunkRumAgentCore {
         globalAttributes: MutableAttributes,
         offlineOtelDataProcessor: OfflineOtelDataProcessor,
         storageExecutor: Executor =
-            Executor { runOnBackgroundThread(name = "SplunkAppInstallationId", block = it::run) }
+            Executor { runOnBackgroundThread(name = "SplunkStoredAppAttributes", block = it::run) }
     ): OpenTelemetry {
         // Sampling.
         val shouldBeRunning = when (val samplingRate = agentConfiguration.session.samplingRate.coerceIn(0.0, 1.0)) {
@@ -91,12 +92,25 @@ internal object SplunkRumAgentCore {
 
         sessionManager.reset()
 
-        val appInstallationId = AtomicReference<String>()
-        storageExecutor.execute { appInstallationId.set(storage.readOrCreateAppInstallationId()) }
-        val storedIdentity = StoredIdentityAttributes(appInstallationId, userManager)
-
         val finalConfiguration =
             ConfigurationManager.obtainInstance(storage).preProcessConfiguration(application, agentConfiguration)
+
+        val agentResource = AgentResource.allResource(
+            application,
+            IAgentStorage.PENDING_APP_INSTALLATION_ID,
+            IAgentStorage.PENDING_APP_PREVIOUS_VERSION,
+            finalConfiguration
+        )
+        // Track the exact value reported as app.version, including a customer-configured version or the fallback.
+        val appVersion = agentResource.getAttribute(APP_VERSION_KEY).orEmpty()
+
+        val appInstallationId = AtomicReference<String>()
+        val appPreviousVersion = AtomicReference<StoredAppPreviousVersion>()
+        storageExecutor.execute {
+            appInstallationId.set(storage.readOrCreateAppInstallationId())
+            appPreviousVersion.set(StoredAppPreviousVersion(storage.readOrUpdateAppPreviousVersion(appVersion)))
+        }
+        val storedIdentity = StoredIdentityAttributes(appInstallationId, appPreviousVersion, userManager)
 
         val agentIntegration = AgentIntegration.obtainInstance(application)
 
@@ -122,9 +136,7 @@ internal object SplunkRumAgentCore {
             .addSpanProcessor(GlobalAttributeSpanProcessor(globalAttributes))
             .addSpanProcessor(SessionActivitySpanProcessor(sessionManager))
             .addSpanProcessor(LastScreenNameSpanProcessor(ScreenNameTracker))
-            .joinResources(
-                AgentResource.allResource(application, IAgentStorage.PENDING_APP_INSTALLATION_ID, finalConfiguration)
-            )
+            .joinResources(agentResource)
             .addSpanProcessor(UserIdSpanProcessor(userManager))
             .addSpanProcessor(ErrorIdentifierAttributesSpanProcessor(application))
             .addSpanProcessor(SessionIdSpanProcessor(sessionManager))
@@ -187,4 +199,5 @@ internal object SplunkRumAgentCore {
 
     private const val CONTEXT_STORAGE_PROVIDER_PROPERTY = "io.opentelemetry.context.contextStorageProvider"
     private const val DEFAULT_CONTEXT_STORAGE_VALUE = "default"
+    private val APP_VERSION_KEY: AttributeKey<String> = AttributeKey.stringKey(AgentResource.KEY_APP_VERSION)
 }
