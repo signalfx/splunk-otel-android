@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ##### Enhancements:
 * Added `SessionConfiguration.allowBackgroundSessionCreation` (default `true`), which preserves background session creation. Set it to `false` to create sessions only after an Activity starts.
+* With `allowBackgroundSessionCreation = false`, Session Replay waits for a session selected for recording and pauses when there is no session. It can resume automatically in the next session selected for recording unless the app calls `stop()`. Recording chunks that cross a gap or a rotation between sessions are discarded. When a session reaches its maximum length while the app is in the foreground, the last recording chunk of that session, about 20 seconds at most, can be lost.
 * Added `ignoreURLs` configuration for OkHttp auto and manual instrumentation. Matching requests, including redirect destinations, execute without HTTP spans or SDK-injected trace headers.
 
 ##### Breaking changes:

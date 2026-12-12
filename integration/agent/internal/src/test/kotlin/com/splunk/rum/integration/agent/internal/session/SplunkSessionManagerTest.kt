@@ -289,6 +289,36 @@ class SplunkSessionManagerTest {
     }
 
     @Test
+    fun `session replay keeps a late chunk within A and discards chunks crossing expiry`() {
+        val (storage, state) = storageMock()
+        val manager = SplunkSessionManager(storage, false, storageExecutor)
+        manager.install(RuntimeEnvironment.getApplication())
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        val a = requireNotNull(manager.sessionSnapshot)
+        activity.pause().stop()
+
+        val cutoff = a.sessionStart + 1
+        state.backgroundGraceDeadline = cutoff
+        assertEquals(a.sessionId, manager.sessionIdForReplay(a.sessionStart, cutoff))
+        assertNull(manager.sessionIdForReplay(a.sessionStart, cutoff + 1))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(2, TimeUnit.MILLISECONDS)
+        manager.handleBackgroundGraceExpiry()
+        assertNull(manager.sessionId)
+        activity.start().resume()
+        val b = requireNotNull(manager.sessionSnapshot)
+
+        assertNotEquals(a.sessionId, b.sessionId)
+        assertEquals(a.sessionId, manager.sessionIdForReplay(a.sessionStart, cutoff))
+        assertNull(manager.sessionIdForReplay(a.sessionStart, b.sessionStart + 1))
+        assertEquals(b.sessionId, manager.sessionIdForReplay(b.sessionStart, b.sessionStart + 1))
+
+        state.sessionLastActivity = null
+        manager.trackSessionActivity(a.sessionId)
+        assertNull(state.sessionLastActivity)
+        activity.pause().stop().destroy()
+    }
+
+    @Test
     fun `late install uses the already observed started Activity`() {
         val application: Application = RuntimeEnvironment.getApplication()
         AppStateObserver.attach(application)
