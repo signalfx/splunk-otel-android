@@ -168,6 +168,35 @@ class AgentStorage private constructor(context: Context, private val preferences
         readAppInstallationId() ?: UUID.randomUUID().toString().replace("-", "").also { writeAppInstallationId(it) }
     }
 
+    override fun writeAppVersion(value: String) {
+        preferences.putString(APP_VERSION, value)
+    }
+
+    override fun readAppVersion(): String? = preferences.getString(APP_VERSION)
+
+    override fun writeAppPreviousVersion(value: String) {
+        preferences.putString(APP_PREVIOUS_VERSION, value)
+    }
+
+    override fun readAppPreviousVersion(): String? = preferences.getString(APP_PREVIOUS_VERSION)
+
+    override fun readOrUpdateAppPreviousVersion(currentVersion: String): String? = synchronized(appVersionLock) {
+        if (currentVersion.isBlank()) return@synchronized null
+
+        when (val recordedVersion = readAppVersion()) {
+            currentVersion -> readAppPreviousVersion()
+            null -> {
+                writeAppVersion(currentVersion)
+                null
+            }
+            else -> {
+                writeAppPreviousVersion(recordedVersion)
+                writeAppVersion(currentVersion)
+                recordedVersion
+            }
+        }
+    }
+
     override fun writeSessionId(value: String) {
         preferences.putString(SESSION_ID, value)
     }
@@ -418,6 +447,8 @@ class AgentStorage private constructor(context: Context, private val preferences
         private const val RUM_ACCESS_TOKEN = "RUM_ACCESS_TOKEN"
         private const val DEVICE_ID = "DEVICE_ID"
         private const val APP_INSTALLATION_ID = "APP_INSTALLATION_ID"
+        private const val APP_VERSION = "APP_VERSION"
+        private const val APP_PREVIOUS_VERSION = "APP_PREVIOUS_VERSION"
         private const val SESSION_ID = "SESSION_ID"
 
         private const val ANONYMOUS_USER_ID = "ANONYMOUS_USER_ID"
@@ -431,6 +462,7 @@ class AgentStorage private constructor(context: Context, private val preferences
         private const val TAG = "AgentStorage"
         private val migrationLock = Any()
         private val appInstallationIdLock = Any()
+        private val appVersionLock = Any()
 
         private val instance = AtomicReference<IAgentStorage?>()
 

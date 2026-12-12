@@ -27,9 +27,19 @@ import io.opentelemetry.sdk.trace.data.DelegatingSpanData
 import io.opentelemetry.sdk.trace.data.SpanData
 import java.util.concurrent.atomic.AtomicReference
 
-/** Resolves the app installation ID and anonymous user ID, which are read from storage after installation. */
+/** The app previous version read from storage is kept in [value].
+ * If [StoredAppPreviousVersion] object is null it implies value is still not read.
+ * If [value] is null it implies it was read and there is no previous version.
+ */
+internal class StoredAppPreviousVersion(val value: String?)
+
+/**
+ * Resolves the app installation ID, app previous version and anonymous user ID, which are read from storage after
+ * installation.
+ */
 internal class StoredIdentityAttributes(
     private val appInstallationId: AtomicReference<String>,
+    private val appPreviousVersion: AtomicReference<StoredAppPreviousVersion>,
     private val userManager: IUserManager
 ) {
 
@@ -49,12 +59,23 @@ internal class StoredIdentityAttributes(
     /** For debug logging only. Never waits, so a value that is not read yet stays pending. */
     fun resourceAttributesIfRead(resource: Resource): Attributes {
         val attributes = resource.attributes
-        if (attributes.get(APP_INSTALLATION_ID_KEY) != IAgentStorage.PENDING_APP_INSTALLATION_ID) {
+        val installationId = appInstallationId.get()
+            ?.takeIf { attributes.get(APP_INSTALLATION_ID_KEY) == IAgentStorage.PENDING_APP_INSTALLATION_ID }
+        val previousVersion = appPreviousVersion.get()
+            ?.takeIf { attributes.get(APP_PREVIOUS_VERSION_KEY) == IAgentStorage.PENDING_APP_PREVIOUS_VERSION }
+
+        // Both objects being null implies they've not been read so far
+        if (installationId == null && previousVersion == null) {
             return attributes
         }
 
-        val id = appInstallationId.get() ?: return attributes
-        return attributes.toBuilder().put(APP_INSTALLATION_ID_KEY, id).build()
+        return attributes.toBuilder().apply {
+            installationId?.let { put(APP_INSTALLATION_ID_KEY, it) }
+            previousVersion?.let { read ->
+                val value = read.value
+                if (value == null) remove(APP_PREVIOUS_VERSION_KEY) else put(APP_PREVIOUS_VERSION_KEY, value)
+            }
+        }.build()
     }
 
     /** For debug logging only. Never waits, so a value that is not read yet stays pending. */
@@ -63,5 +84,6 @@ internal class StoredIdentityAttributes(
 
     private companion object {
         val APP_INSTALLATION_ID_KEY = AttributeKey.stringKey(AgentResource.KEY_APP_INSTALLATION_ID)
+        val APP_PREVIOUS_VERSION_KEY = AttributeKey.stringKey(AgentResource.KEY_APP_PREVIOUS_VERSION)
     }
 }
