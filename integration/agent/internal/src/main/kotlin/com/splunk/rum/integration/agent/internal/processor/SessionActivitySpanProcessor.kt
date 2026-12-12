@@ -16,6 +16,9 @@
 
 package com.splunk.rum.integration.agent.internal.processor
 
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.APP_START_INSTALL_SPAN_NAME
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.APP_START_SPAN_NAME
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.integration.agent.internal.RumConstants
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import io.opentelemetry.context.Context
@@ -28,8 +31,27 @@ class SessionActivitySpanProcessor(private val sessionManager: ISplunkSessionMan
         // session.start records when the session began, but may be processed later after the first
         // real signal. That signal already updated lastActivity, so session.start should not move
         // it forward based on its later processing time.
-        if (span.name != RumConstants.SESSION_START_EVENT_NAME) {
+        if (span.name == RumConstants.SESSION_START_EVENT_NAME ||
+            parentContext.get(SdkAssignedSession.NO_SESSION_CONTEXT_KEY) == true
+        ) {
+            return
+        }
+
+        val assigned = parentContext.get(SdkAssignedSession.CONTEXT_KEY)
+        if (assigned != null) {
+            // A span made from a log was already counted as activity when the log was recorded.
+            if (span.name == APP_START_SPAN_NAME || span.name == APP_START_INSTALL_SPAN_NAME) {
+                sessionManager.trackSessionActivity(assigned.id)
+            }
+            return
+        }
+
+        if (sessionManager.allowBackgroundSessionCreation) {
             sessionManager.trackSessionActivity()
+        } else {
+            span.attributes.get(SdkAssignedSession.CAPTURED_SPAN_ID_KEY)
+                ?.takeIf(String::isNotEmpty)
+                ?.let(sessionManager::trackSessionActivity)
         }
     }
 

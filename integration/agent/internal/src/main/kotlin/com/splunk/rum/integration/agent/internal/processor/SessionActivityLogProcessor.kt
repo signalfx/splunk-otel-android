@@ -18,22 +18,61 @@ package com.splunk.rum.integration.agent.internal.processor
 
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.LOG_EVENT_NAME_KEY
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.integration.agent.internal.RumConstants
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.logs.LogRecordProcessor
 import io.opentelemetry.sdk.logs.ReadWriteLogRecord
 
+/**
+ * Gives each log its session at the moment it is recorded, and counts the log as activity in that session.
+ *
+ * Most logs are turned into spans later, in batches, and by then the session may have changed or ended. So the
+ * session is decided here and stored on the log in internal session attributes (see [SdkAssignedSession]). The log
+ * exporter reads them when it turns the log into a span. A log recorded while no session was active gets empty
+ * values, and with background session creation disabled it is never uploaded.
+ *
+ * How the session is chosen:
+ * 1. If the SDK already decided the log's session, for example for an app lifecycle log, that session is used.
+ * 2. `session.start` uses the current session but does not count as activity, because it is not something the
+ *    user did.
+ * 3. Any other log uses the current session. Reading it and recording the activity happen in one step, so the
+ *    activity cannot land on a session that ended in between.
+ *
+ * In case 1, activity is recorded only if that session is still the current one, so a log that arrives late cannot
+ * keep a newer session alive. The Session Replay processor handles activity for recording chunks after validating
+ * their session ID.
+ */
 class SessionActivityLogProcessor(private val sessionManager: ISplunkSessionManager) : LogRecordProcessor {
     override fun onEmit(context: Context, logRecord: ReadWriteLogRecord) {
-        // session.start records when the session began, but may be processed later after the first
-        // real signal. That signal already updated lastActivity, so session.start should not move
-        // it forward based on its later processing time.
         val data = logRecord.toLogRecordData()
-        if (data.instrumentationScopeInfo.name != GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME &&
-            data.attributes.get(LOG_EVENT_NAME_KEY) != RumConstants.SESSION_START_EVENT_NAME
-        ) {
-            sessionManager.trackSessionActivity()
+        if (data.instrumentationScopeInfo.name == GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME) {
+            return
         }
+
+        val attributes = data.attributes
+        val isRumLog = data.instrumentationScopeInfo.name == GlobalRumConstants.RUM_TRACER_NAME
+        val eventName = attributes.get(LOG_EVENT_NAME_KEY)
+        val isSessionStart = isRumLog && eventName == RumConstants.SESSION_START_EVENT_NAME
+        val isAssignedLifecycle = isRumLog && eventName == GlobalRumConstants.APP_LIFECYCLE_EVENT_NAME &&
+            attributes.get(SdkAssignedSession.LIFECYCLE_LOG_KEY) == true
+        val alreadyAssigned = context.get(SdkAssignedSession.CONTEXT_KEY) ?: if (isAssignedLifecycle) {
+            attributes.get(SESSION_ID_KEY)?.let { SdkAssignedSession(it, attributes.get(PREVIOUS_SESSION_ID_KEY)) }
+        } else {
+            null
+        }
+        val session = when {
+            alreadyAssigned != null -> alreadyAssigned
+            isSessionStart -> sessionManager.currentStartupSession()
+            else -> sessionManager.captureSessionAndTrackActivity()
+        }
+        if (!isSessionStart) alreadyAssigned?.id?.let(sessionManager::trackSessionActivity)
+        // Always write both values. An empty value means "no session". A missing value means the SDK can't verify
+        // the assignment (see SdkAssignedSession.resolveSessionAssignment).
+        logRecord.setAttribute(SdkAssignedSession.CAPTURED_LOG_ID_KEY, session?.id.orEmpty())
+        logRecord.setAttribute(SdkAssignedSession.CAPTURED_LOG_PREVIOUS_ID_KEY, session?.previousId.orEmpty())
     }
 }

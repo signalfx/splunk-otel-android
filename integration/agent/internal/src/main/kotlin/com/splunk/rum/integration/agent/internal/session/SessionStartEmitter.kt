@@ -21,9 +21,11 @@ import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.LOG_EVENT_NA
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SCREEN_NAME_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.common.logger.Logger as InternalLogger
 import com.splunk.rum.integration.agent.internal.RumConstants
 import io.opentelemetry.api.logs.Logger
+import io.opentelemetry.context.Context
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -80,6 +82,12 @@ internal class SessionStartEmitter {
         logger.logRecordBuilder()
             .setAttribute(LOG_EVENT_NAME_KEY, RumConstants.SESSION_START_EVENT_NAME)
             .setTimestamp(event.timestamp, TimeUnit.MILLISECONDS)
+            .setContext(
+                Context.current().with(
+                    SdkAssignedSession.CONTEXT_KEY,
+                    SdkAssignedSession(event.sessionId, event.previousSessionId)
+                )
+            )
             .setAttribute(SESSION_ID_KEY, event.sessionId)
             .setAttribute(SCREEN_NAME_KEY, event.screenName)
             .apply { event.previousSessionId?.let { setAttribute(PREVIOUS_SESSION_ID_KEY, it) } }

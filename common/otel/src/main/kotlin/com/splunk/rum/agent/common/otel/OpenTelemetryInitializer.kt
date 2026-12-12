@@ -39,16 +39,21 @@ import io.opentelemetry.sdk.trace.SpanProcessor
 import io.opentelemetry.sdk.trace.data.SpanData
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor
 
+/**
+ * @param dropTelemetryWithoutSession true when background session creation is disabled. Logs that were not assigned
+ * a session are then skipped instead of being turned into spans.
+ */
 class OpenTelemetryInitializer(
     application: Application,
     agentStorage: IAgentStorage,
-    deferredUntilForeground: Boolean,
-    spanInterceptor: ((SpanData) -> SpanData?)? = null
+    spanInterceptor: ((SpanData) -> SpanData?)? = null,
+    dropTelemetryWithoutSession: Boolean = false
 ) {
     private var resource: Resource
 
     private val spanProcessors: MutableList<SpanProcessor> = mutableListOf()
     private val logRecordProcessors: MutableList<LogRecordProcessor> = mutableListOf()
+    private val batchLogRecordProcessor: LogRecordProcessor
 
     init {
         val jobManager = JobManager.attach(application)
@@ -60,9 +65,7 @@ class OpenTelemetryInitializer(
             AndroidSpanExporter(
                 agentStorage = agentStorage,
                 jobManager = jobManager,
-                jobIdStorage = jobIdStorage,
-                deferredUntilForeground = deferredUntilForeground,
-                context = application.applicationContext
+                jobIdStorage = jobIdStorage
             ),
             spanInterceptor,
             agentStorage
@@ -72,13 +75,14 @@ class OpenTelemetryInitializer(
         val crashSpanGate = CrashSpanGate(BatchSpanProcessor.builder(spanExporter).build())
         spanProcessors += crashSpanGate
 
-        logRecordProcessors += BatchLogRecordProcessor.builder(
+        batchLogRecordProcessor = BatchLogRecordProcessor.builder(
             AndroidLogRecordExporter(
                 agentStorage = agentStorage,
                 jobManager = jobManager,
                 jobIdStorage = jobIdStorage,
                 crashSpanGate = crashSpanGate,
-                spanInterceptor = spanInterceptor
+                spanInterceptor = spanInterceptor,
+                dropTelemetryWithoutSession = dropTelemetryWithoutSession
             )
         ).build()
     }
@@ -126,6 +130,7 @@ class OpenTelemetryInitializer(
 
         logRecordProcessors.forEach { builder.addLogRecordProcessor(it) }
 
+        builder.addLogRecordProcessor(batchLogRecordProcessor)
         return builder.build()
     }
 
