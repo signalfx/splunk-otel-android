@@ -16,13 +16,10 @@
 
 package com.splunk.rum.agent.common.otel.span
 
-import android.app.Application
-import android.content.Context
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.common.job.IJobManager
 import com.splunk.rum.common.job.JobIdStorage
 import com.splunk.rum.common.job.JobResult
-import com.splunk.rum.common.utils.AppStateObserver
 import io.opentelemetry.exporter.internal.otlp.traces.TraceRequestMarshaler
 import io.opentelemetry.sdk.common.CompletableResultCode
 import io.opentelemetry.sdk.trace.data.SpanData
@@ -36,17 +33,8 @@ import java.util.UUID
 internal class AndroidSpanExporter(
     private val agentStorage: IAgentStorage,
     private val jobManager: IJobManager,
-    private val jobIdStorage: JobIdStorage,
-    private val deferredUntilForeground: Boolean,
-    context: Context
+    private val jobIdStorage: JobIdStorage
 ) : SpanExporter {
-
-    private var isForeground = false
-
-    init {
-        AppStateObserver.listeners += AppStateObserverListener()
-        AppStateObserver.attach(context.applicationContext as Application)
-    }
 
     override fun export(spans: MutableCollection<SpanData>): CompletableResultCode {
         if (spans.isEmpty()) return CompletableResultCode.ofSuccess()
@@ -63,7 +51,7 @@ internal class AndroidSpanExporter(
         val hasConfig = agentStorage.readEndpointConfig() != null
 
         return when {
-            !hasConfig || (deferredUntilForeground && !isForeground) -> {
+            !hasConfig -> {
                 // Just store span ID for deferred upload
                 agentStorage.addBufferedSpanId(spansID)
                 CompletableResultCode.ofSuccess()
@@ -98,24 +86,5 @@ internal class AndroidSpanExporter(
             }
         }
         agentStorage.setBufferedSpanIds(failedIDs)
-    }
-
-    private inner class AppStateObserverListener : AppStateObserver.Listener {
-
-        override fun onAppStarted() {
-            isForeground = true
-        }
-
-        override fun onAppForegrounded() {
-            isForeground = true
-        }
-
-        override fun onAppBackgrounded() {
-            isForeground = false
-        }
-
-        override fun onAppClosed() {
-            isForeground = false
-        }
     }
 }

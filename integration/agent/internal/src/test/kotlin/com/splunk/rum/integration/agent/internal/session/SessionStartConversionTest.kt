@@ -28,6 +28,7 @@ import com.splunk.rum.agent.common.storage.IAgentStorage
 import com.splunk.rum.common.utils.AppStateObserver
 import com.splunk.rum.integration.agent.internal.RumConstants
 import com.splunk.rum.integration.agent.internal.processor.GlobalAttributeSpanProcessor
+import com.splunk.rum.integration.agent.internal.processor.SessionActivityLogProcessor
 import com.splunk.rum.integration.agent.internal.processor.SessionIdSpanProcessor
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.context.Context
@@ -153,19 +154,20 @@ class SessionStartConversionTest {
         val previousSdk = SplunkOpenTelemetrySdk.instance
         val previousListeners = AppStateObserver.listeners.toList()
         val sessionManager = mock(ISplunkSessionManager::class.java)
-        `when`(sessionManager.sessionId).thenReturn("session-b")
-        `when`(sessionManager.previousSessionId).thenReturn("session-a")
+        val currentSession = SdkAssignedSession("session-b", "session-a")
+        `when`(sessionManager.currentStartupSession()).thenReturn(currentSession)
+        `when`(sessionManager.captureSessionAndTrackActivity()).thenReturn(currentSession)
         val collector = CollectingSpanProcessor()
         var sdk: OpenTelemetrySdk? = null
 
         try {
             val initializedSdk = OpenTelemetryInitializer(
                 RuntimeEnvironment.getApplication(),
-                mock(IAgentStorage::class.java),
-                deferredUntilForeground = true
+                mock(IAgentStorage::class.java)
             ).addSpanProcessor(GlobalAttributeSpanProcessor(globalAttributes))
                 .addSpanProcessor(SessionIdSpanProcessor(sessionManager))
                 .addSpanProcessor(collector)
+                .addLogRecordProcessor(SessionActivityLogProcessor(sessionManager))
                 .build()
             sdk = initializedSdk
             test(initializedSdk, collector)

@@ -50,6 +50,9 @@ interface ISplunkSessionManager {
     fun peekSessionId(): String? = null
     fun currentStartupSession(): SdkAssignedSession? = sessionId?.let { SdkAssignedSession(it, previousSessionId) }
     fun trackSessionActivity()
+    fun trackSessionActivity(sessionId: String) = trackSessionActivity()
+    fun captureSessionAndTrackActivity(): SdkAssignedSession? =
+        currentStartupSession()?.also { trackSessionActivity(it.id) }
     fun reset()
     fun sessionId(timestamp: Long): String?
 }
@@ -243,6 +246,17 @@ class SplunkSessionManager internal constructor(
             agentStorage.writeSessionLastActivity(System.currentTimeMillis())
         }
     }
+
+    @Synchronized
+    override fun trackSessionActivity(sessionId: String) {
+        if (agentStorage.readSessionId() == sessionId) {
+            agentStorage.writeSessionLastActivity(System.currentTimeMillis())
+        }
+    }
+
+    @Synchronized
+    override fun captureSessionAndTrackActivity(): SdkAssignedSession? =
+        currentStartupSession()?.also { agentStorage.writeSessionLastActivity(System.currentTimeMillis()) }
 
     fun deleteSessionLastActivity() {
         agentStorage.deleteSessionLastActivity()

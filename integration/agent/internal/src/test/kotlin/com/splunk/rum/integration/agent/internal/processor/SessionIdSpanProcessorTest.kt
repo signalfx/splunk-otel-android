@@ -26,6 +26,7 @@ import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.trace.ReadWriteSpan
+import org.junit.Before
 import org.junit.Test
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.ArgumentMatchers.eq
@@ -38,6 +39,11 @@ class SessionIdSpanProcessorTest {
 
     private val sessionManager = mock(ISplunkSessionManager::class.java)
     private val processor = SessionIdSpanProcessor(sessionManager)
+
+    @Before
+    fun setUp() {
+        `when`(sessionManager.allowBackgroundSessionCreation).thenReturn(true)
+    }
 
     @Test
     fun `does not assign a session ID when none exists`() {
@@ -59,8 +65,7 @@ class SessionIdSpanProcessorTest {
             )
         )
         `when`(span.name).thenReturn(RumConstants.SESSION_START_EVENT_NAME)
-        `when`(sessionManager.sessionId).thenReturn("session-a")
-        `when`(sessionManager.previousSessionId).thenReturn("session-a")
+        `when`(sessionManager.currentStartupSession()).thenReturn(SdkAssignedSession("session-a", "session-a"))
 
         processor.onStart(Context.root(), span)
 
@@ -70,7 +75,7 @@ class SessionIdSpanProcessorTest {
     @Test
     fun `adds the current previous session id when the span has none`() {
         val span = mockSpan(Attributes.of(SESSION_ID_KEY, "session-a"))
-        `when`(sessionManager.previousSessionId).thenReturn("session-before")
+        `when`(sessionManager.currentStartupSession()).thenReturn(SdkAssignedSession("session-a", "session-before"))
 
         processor.onStart(Context.root(), span)
 
@@ -87,7 +92,7 @@ class SessionIdSpanProcessorTest {
                 "customer-value"
             )
         )
-        `when`(sessionManager.previousSessionId).thenReturn("session-before")
+        `when`(sessionManager.currentStartupSession()).thenReturn(SdkAssignedSession("session-a", "session-before"))
 
         processor.onStart(Context.root(), span)
 
@@ -96,8 +101,7 @@ class SessionIdSpanProcessorTest {
 
     @Test
     fun `keeps a startup span's captured ancestry after its session rotates`() {
-        `when`(sessionManager.sessionId).thenReturn("session-b")
-        `when`(sessionManager.previousSessionId).thenReturn("session-a")
+        `when`(sessionManager.currentStartupSession()).thenReturn(SdkAssignedSession("session-b", "session-a"))
 
         val span = mockSpan(Attributes.empty())
 
@@ -106,13 +110,12 @@ class SessionIdSpanProcessorTest {
 
         verify(span).setAttribute(SESSION_ID_KEY, "a")
         verify(span).setAttribute(PREVIOUS_SESSION_ID_KEY, "before-a")
-        verify(sessionManager, never()).sessionId
+        verify(sessionManager, never()).currentStartupSession()
     }
 
     @Test
     fun `does not invent a predecessor for the first startup session`() {
-        `when`(sessionManager.sessionId).thenReturn("session-b")
-        `when`(sessionManager.previousSessionId).thenReturn("session-a")
+        `when`(sessionManager.currentStartupSession()).thenReturn(SdkAssignedSession("session-b", "session-a"))
 
         val span = mockSpan(Attributes.empty())
 
@@ -124,7 +127,7 @@ class SessionIdSpanProcessorTest {
 
     @Test
     fun `startup name and customer ID do not count as an SDK assignment`() {
-        `when`(sessionManager.previousSessionId).thenReturn("session-a")
+        `when`(sessionManager.currentStartupSession()).thenReturn(SdkAssignedSession("session-a", "session-a"))
         for (name in listOf(APP_START_SPAN_NAME, APP_START_INSTALL_SPAN_NAME)) {
             val span = mockSpan(Attributes.of(SESSION_ID_KEY, "custom-session"))
             `when`(span.name).thenReturn(name)

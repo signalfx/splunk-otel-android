@@ -48,7 +48,6 @@ class SplunkRumBuilder {
     private var sessionBasedSampling = 1.0
     private var spanFilter: Consumer<SpanFilterBuilder>? = null
     private var instrumentedProcessName: String? = null
-    private var deferredUntilForeground: Boolean = false
     private var crashReportingEnabled: Boolean = true
     private var anrReportingEnabled: Boolean = true
     private var slowRenderingDetectionEnabled: Boolean = true
@@ -172,18 +171,6 @@ class SplunkRumBuilder {
         return this
     }
 
-    /**
-     * Enable deferred instrumentation when app started from background start until
-     * app is brought to foreground, otherwise instrumentation data will never be sent to exporter.
-     *
-     * Use case: Track only app session started by user opening app.
-     */
-    fun enableBackgroundInstrumentationDeferredUntilForeground(): SplunkRumBuilder {
-        deferredUntilForeground = true
-
-        return this
-    }
-
     @Deprecated("This is no longer supported")
     fun enableDiskBuffering(): SplunkRumBuilder = this
 
@@ -279,7 +266,6 @@ class SplunkRumBuilder {
                 session = SessionConfiguration(sessionBasedSampling),
                 globalAttributes = globalAttributes,
                 instrumentedProcessName = instrumentedProcessName,
-                deferredUntilForeground = deferredUntilForeground,
                 spanInterceptor = this.spanFilter?.let {
                     val spanFilterBuilder = SpanFilterBuilder()
                     @Suppress("NewApi") // Requires API 26 or core library desugaring
