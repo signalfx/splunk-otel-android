@@ -78,6 +78,7 @@ class SplunkSessionManager internal constructor(
     override val allowBackgroundSessionCreation: Boolean,
     private val storageExecutor: ExecutorService = newStorageExecutor(),
     private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(),
+    private val clock: () -> Long = System::currentTimeMillis,
     private val onSessionCreated: (String, String?, Long) -> Unit = { _, _, _ -> }
 ) : ISplunkSessionManager {
     private val appStateObserver = AppStateObserver
@@ -100,7 +101,7 @@ class SplunkSessionManager internal constructor(
     override val sessionSnapshot: SessionSnapshot?
         @Synchronized get() {
             val id = sessionId ?: return null
-            val start = findSessionStart(id) ?: System.currentTimeMillis()
+            val start = findSessionStart(id) ?: clock()
             val lastActivity = agentStorage.readSessionLastActivity() ?: start
             return SessionSnapshot(id, start, lastActivity)
         }
@@ -154,7 +155,7 @@ class SplunkSessionManager internal constructor(
     @Synchronized
     override fun reset() {
         if (createdSessions.isNotEmpty()) {
-            agentStorage.readSessionId()?.let { closeReplayInterval(it, System.currentTimeMillis()) }
+            agentStorage.readSessionId()?.let { closeReplayInterval(it, clock()) }
         }
         cancelBackgroundGraceWatcher()
         cancelSessionLengthWatcher()
@@ -177,16 +178,23 @@ class SplunkSessionManager internal constructor(
         if (end <= start) return null
         if (allowBackgroundSessionCreation) return sessionId(start)
 
-        return synchronized(this) {
-            // Persisted start times alone cannot prove that a chunk avoided a gap.
+        synchronized(this) {
             // A chunk that ends after its session's cutoff is dropped, even when the next session began right away
             // (a rotation without a gap). The recorder cannot split the open chunk at a rotation, so the last chunk of
             // the earlier session, up to the recorder's 20 second chunk length, can be lost. Keeping it under that
             // session instead could upload frames recorded after the next session began, which may be sampled out.
-            val session = createdSessions.lastOrNull { it.data.validFrom <= start } ?: return@synchronized null
-            val cutoff = session.replayEnd ?: replayDeadline(Long.MAX_VALUE)
-            session.data.id.takeIf { end <= cutoff }
+            val session = createdSessions.lastOrNull { it.data.validFrom <= start }
+            if (session != null) {
+                val cutoff = session.replayEnd ?: replayDeadline(Long.MAX_VALUE)
+                return session.data.id.takeIf { end <= cutoff }
+            }
         }
+
+        // A chunk that starts before this launch's first session was recorded in an earlier launch. This happens
+        // after a crash: the recorder saves the open chunk and delivers it on the next launch. Its session is found by
+        // start time in the stored session history. Since don't know when that session ended, the check above is
+        // skipped and a crash chunk that crossed a session rotation stays with the earlier session.
+        return sessionId(start)
     }
 
     private fun closeReplayInterval(id: String, timestamp: Long) {
@@ -214,7 +222,7 @@ class SplunkSessionManager internal constructor(
     @Synchronized
     private fun readCurrentSessionId(): String? {
         val savedId = agentStorage.readSessionId() ?: return null
-        val now = System.currentTimeMillis()
+        val now = clock()
         val backgroundDeadline = agentStorage.readSessionValidUntilInBackground()
         val lengthDeadline = agentStorage.readSessionValidUntil()
 
@@ -244,7 +252,7 @@ class SplunkSessionManager internal constructor(
         val savedSessionId = agentStorage.readSessionId()
         val backgroundGraceDeadline = agentStorage.readSessionValidUntilInBackground()
         val sessionLifetimeDeadline = agentStorage.readSessionValidUntil()
-        val now = System.currentTimeMillis()
+        val now = clock()
 
         val withinBackgroundGrace = backgroundGraceDeadline == null || backgroundGraceDeadline > now
 
@@ -275,20 +283,20 @@ class SplunkSessionManager internal constructor(
 
     override fun trackSessionActivity() {
         if (allowBackgroundSessionCreation || sessionId != null) {
-            agentStorage.writeSessionLastActivity(System.currentTimeMillis())
+            agentStorage.writeSessionLastActivity(clock())
         }
     }
 
     @Synchronized
     override fun trackSessionActivity(sessionId: String) {
         if (agentStorage.readSessionId() == sessionId) {
-            agentStorage.writeSessionLastActivity(System.currentTimeMillis())
+            agentStorage.writeSessionLastActivity(clock())
         }
     }
 
     @Synchronized
     override fun captureSessionAndTrackActivity(): SdkAssignedSession? =
-        currentStartupSession()?.also { agentStorage.writeSessionLastActivity(System.currentTimeMillis()) }
+        currentStartupSession()?.also { agentStorage.writeSessionLastActivity(clock()) }
 
     fun deleteSessionLastActivity() {
         agentStorage.deleteSessionLastActivity()
@@ -334,7 +342,7 @@ class SplunkSessionManager internal constructor(
     /** Creates a session and schedules rotation at its length limit. */
     @Synchronized
     private fun createForegroundSession(previousId: String?): String {
-        val timestamp = System.currentTimeMillis()
+        val timestamp = clock()
         if (previousId != null) closeReplayInterval(previousId, timestamp)
         clearLastSession()
         val newId = SessionId.generate()
@@ -362,7 +370,7 @@ class SplunkSessionManager internal constructor(
     @Synchronized
     internal fun rotateSessionIfNeeded(expectedId: String) {
         if (agentStorage.readSessionId() != expectedId) return
-        val now = System.currentTimeMillis()
+        val now = clock()
         val deadline = agentStorage.readSessionValidUntil() ?: return
         if (deadline > now) {
             scheduleSessionLengthWatcher(expectedId, deadline - now)
@@ -407,7 +415,7 @@ class SplunkSessionManager internal constructor(
         if (isForeground) return
 
         val deadline = agentStorage.readSessionValidUntilInBackground() ?: return
-        val remaining = deadline - System.currentTimeMillis()
+        val remaining = deadline - clock()
         if (remaining > 0) {
             backgroundGraceWatcher = executor.safeSchedule(remaining) { handleBackgroundGraceExpiry() }
         } else {
@@ -421,7 +429,7 @@ class SplunkSessionManager internal constructor(
     }
 
     private fun saveBackgroundGraceDeadline() {
-        agentStorage.writeSessionValidUntilInBackground(System.currentTimeMillis() + sessionBackgroundTimeout)
+        agentStorage.writeSessionValidUntilInBackground(clock() + sessionBackgroundTimeout)
     }
 
     private fun clearBackgroundGraceDeadline() {
