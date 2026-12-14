@@ -28,7 +28,7 @@ object Dependencies {
      * OkHttp 4.11.0 is the latest version that does not mandate the use of Kotlin 1.9.0.
      * Since this version includes Okio transitively with vulnerabilities, we explicitly set the Okio version to a safer one.
      */
-    private const val okhttpVersion = "4.11.0"
+    private const val okhttpVersion = "4.12.1"
     private const val okioVersion = "3.4.0"
 
     const val okhttp = "com.squareup.okhttp3:okhttp:$okhttpVersion"
