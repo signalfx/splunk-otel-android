@@ -30,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(AndroidJUnit4::class)
 class AgentResourceTest {
@@ -111,5 +112,21 @@ class AgentResourceTest {
 
             assertNull(resource.getAttribute(AttributeKey.stringKey("app.previous_version")))
         }
+    }
+
+    @Test
+    fun `appVersion prefers the configured version, then the package version name, then a fallback`() {
+        val mockAgentConfig = mock(AgentConfiguration::class.java)
+        val packageInfo = shadowOf(context.packageManager).getInternalMutablePackageInfo(context.packageName)
+        packageInfo.versionName = "2.0.0-package"
+
+        `when`(mockAgentConfig.appVersion).thenReturn("3.0.0-configured")
+        assertEquals("3.0.0-configured", AgentResource.appVersion(context, mockAgentConfig))
+
+        `when`(mockAgentConfig.appVersion).thenReturn(null)
+        assertEquals("2.0.0-package", AgentResource.appVersion(context, mockAgentConfig))
+
+        packageInfo.versionName = null
+        assertEquals("0.0.0", AgentResource.appVersion(context, mockAgentConfig))
     }
 }

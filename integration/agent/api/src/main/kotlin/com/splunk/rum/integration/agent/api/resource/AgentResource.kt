@@ -46,6 +46,12 @@ internal object AgentResource {
         .merge(buildResource())
         .merge(sessionReplayResource())
 
+    /**
+     * The value reported as `app.version`: the configured version, else the package version name, else `0.0.0`.
+     */
+    internal fun appVersion(context: Context, agentConfiguration: AgentConfiguration): String =
+        agentConfiguration.appVersion ?: context.appVersion ?: FALLBACK_VERSION
+
     private fun agentConfigResource(
         context: Context,
         appInstallationID: String,
@@ -53,7 +59,7 @@ internal object AgentResource {
         agentConfiguration: AgentConfiguration
     ): Resource = Resource.empty().toBuilder()
         .put(KEY_APP, agentConfiguration.appName)
-        .put(KEY_APP_VERSION, agentConfiguration.appVersion ?: context.appVersion ?: FALLBACK_VERSION)
+        .put(KEY_APP_VERSION, appVersion(context, agentConfiguration))
         .put(KEY_APP_INSTALLATION_ID, appInstallationID)
         .apply {
             // Omitted rather than emitted as an empty string when there is no previous version.

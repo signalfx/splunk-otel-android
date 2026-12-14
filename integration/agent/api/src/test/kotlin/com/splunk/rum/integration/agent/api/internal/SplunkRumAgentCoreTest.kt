@@ -245,16 +245,42 @@ class SplunkRumAgentCoreTest {
     }
 
     @Test
-    fun `install does not read stored app attributes when sampled out`() {
+    fun `install records the app version on the storage executor when sampled out`() {
         `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
         val suppliedStorage = mock(IAgentStorage::class.java)
         val storageExecutor = QueuedExecutor()
 
         installSplunkRumAgent(suppliedStorage, storageExecutor)
+
+        verify(suppliedStorage, never()).readOrUpdateAppPreviousVersion(anyString())
+
         storageExecutor.runQueuedTasks()
 
+        verify(suppliedStorage).readOrUpdateAppPreviousVersion(CURRENT_VERSION)
         verify(suppliedStorage, never()).readOrCreateAppInstallationId()
-        verify(suppliedStorage, never()).readOrUpdateAppPreviousVersion(anyString())
+    }
+
+    @Test
+    fun `app previous version does not skip a version that only ran in sampled-out launches`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(OLDER_VERSION)
+        installSplunkRumAgent()
+
+        // Simulate an upgrade whose only launch is sampled out.
+        SplunkRumAgentCore.isRunning = false
+        AgentIntegration.modules.clear()
+        `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(PREVIOUS_VERSION)
+        installSplunkRumAgent()
+        assertFalse("the second launch must be sampled out", SplunkRumAgentCore.isRunning)
+
+        // Simulate the next upgrade, whose launch is sampled in.
+        `when`(mockAgentConfig.session.samplingRate).thenReturn(1.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+        installSplunkRumAgent()
+
+        assertEquals(CURRENT_VERSION, storage.readAppVersion())
+        assertEquals(PREVIOUS_VERSION, storage.readAppPreviousVersion())
     }
 
     @Test
@@ -538,6 +564,7 @@ class SplunkRumAgentCoreTest {
     }
 
     private companion object {
+        const val OLDER_VERSION = "0.9.0-older"
         const val PREVIOUS_VERSION = "1.0.0-previous"
         const val CURRENT_VERSION = "2.0.0-current"
         val APP_VERSION_KEY: AttributeKey<String> = AttributeKey.stringKey(AgentResource.KEY_APP_VERSION)

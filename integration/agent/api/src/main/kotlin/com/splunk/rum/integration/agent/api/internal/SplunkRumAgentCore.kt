@@ -80,6 +80,12 @@ internal object SplunkRumAgentCore {
         }
 
         if (!shouldBeRunning) {
+            // Record the app version even when sampled out. Otherwise a version that only ran in sampled-out
+            // launches would be skipped, and the next sampled-in launch would report an older app.previous_version.
+            // The version is resolved on the storage thread, so this adds no main-thread work.
+            storageExecutor.execute {
+                storage.readOrUpdateAppPreviousVersion(AgentResource.appVersion(application, agentConfiguration))
+            }
             AgentIntegration.notifyInstallSkipped()
             return OpenTelemetry.noop()
         }
