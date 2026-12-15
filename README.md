@@ -76,7 +76,7 @@ allprojects {
 
 Add the Splunk RUM agent library to your app module's `build.gradle` file dependencies:
 ```
-implementation("com.splunk:splunk-otel-android:2.4.0")
+implementation("com.splunk:splunk-otel-android:2.5.0")
 ```
 
 The Splunk RUM SDK does not require the OpenTelemetry Android instrumentation artifact. Remove the following dependency if you previously added it only for this SDK:
@@ -128,8 +128,8 @@ Apply them in your app module's `build.gradle.kts` file:
 ```
 plugins {
     id("com.android.application")
-    id("com.splunk.rum-okhttp3-auto-plugin") version "2.4.0"
-    id("com.splunk.rum-httpurlconnection-auto-plugin") version "2.4.0"
+    id("com.splunk.rum-okhttp3-auto-plugin") version "2.5.0"
+    id("com.splunk.rum-httpurlconnection-auto-plugin") version "2.5.0"
 }
 ```
 
