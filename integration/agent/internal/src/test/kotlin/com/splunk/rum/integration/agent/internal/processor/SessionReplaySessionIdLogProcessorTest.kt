@@ -26,10 +26,12 @@ import io.opentelemetry.sdk.common.InstrumentationScopeInfo
 import io.opentelemetry.sdk.logs.ReadWriteLogRecord
 import io.opentelemetry.sdk.logs.data.LogRecordData
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.mockito.Answers.RETURNS_SELF
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
+import org.mockito.Mockito.verifyNoMoreInteractions
 import org.mockito.Mockito.`when`
 
 class SessionReplaySessionIdLogProcessorTest {
@@ -83,5 +85,27 @@ class SessionReplaySessionIdLogProcessorTest {
         verify(logRecord).setAttribute(GlobalRumConstants.SESSION_ID_KEY, "session-a")
         verify(logRecord).setAttribute(RumConstants.SESSION_RUM_ID_KEY, "session-a")
         verify(logRecord).setAttribute(RumConstants.SCRIPT_INSTANCE_KEY, "session-a".take(16))
+    }
+
+    @Test
+    fun `leaves the record untouched when no session matches its timestamp`() {
+        val logRecord = mock(ReadWriteLogRecord::class.java)
+        val logRecordData = mock(LogRecordData::class.java)
+        `when`(logRecordData.instrumentationScopeInfo).thenReturn(
+            InstrumentationScopeInfo.builder(
+                GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME
+            ).build()
+        )
+        `when`(logRecordData.timestampEpochNanos).thenReturn(1_000_000_000L)
+        `when`(logRecord.toLogRecordData()).thenReturn(logRecordData)
+        `when`(sessionManager.sessionId(1_000L)).thenReturn(null)
+        var signaledSessionId: String? = null
+        val processor = SessionReplaySessionIdLogProcessor(sessionManager) { signaledSessionId = it }
+
+        processor.onEmit(Context.root(), logRecord)
+
+        verify(logRecord).toLogRecordData()
+        verifyNoMoreInteractions(logRecord)
+        assertNull(signaledSessionId)
     }
 }
