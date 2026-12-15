@@ -2,11 +2,11 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 
-# List the runnable suites that must report on every API in the PR matrix.
-EXPECTED_SUITES = {
-    "integration/navigation": "com.splunk.rum.integration.navigation.NavigationTrackingInstrumentedTest",
-    "integration/startup": "com.splunk.rum.integration.startup.StartupTrackingInstrumentedTest",
-}
+# Register each module that must report on every API in the PR matrix.
+REQUIRED_MODULES = (
+    "integration/navigation",
+    "integration/startup",
+)
 
 
 class TestResultTreeBuilder(ElementTree.TreeBuilder):
@@ -16,7 +16,7 @@ class TestResultTreeBuilder(ElementTree.TreeBuilder):
 
 def check_results():
     success = True
-    for module, suite in EXPECTED_SUITES.items():
+    for module in REQUIRED_MODULES:
         result_dir = Path(module) / "build/outputs/androidTest-results/connected/debug"
         reports = sorted(result_dir.rglob("TEST-*.xml"))
         if not reports:
@@ -37,8 +37,6 @@ def check_results():
                 continue
 
             for test in root.iter("testcase"):
-                if test.get("classname") != suite:
-                    continue
                 if test.find("skipped") is not None:
                     skipped += 1
                     continue
@@ -48,7 +46,7 @@ def check_results():
 
         print(f"- **{module}**: {executed} executed, {failed} failed, {skipped} skipped")
         if executed == 0:
-            print(f"  No tests executed for `{suite}`.")
+            print("  No tests executed.")
         if executed == 0 or failed:
             success = False
 

@@ -27,10 +27,6 @@ android {
 }
 
 dependencies {
-    if (providers.gradleProperty("splunk.startupAndroidTestOnly").orNull == "true") {
-        coreLibraryDesugaring(AppDependencies.desugar)
-    }
-
     implementation(project(":integration:agent:internal"))
     implementation(project(":instrumentation:runtime:startup"))
     implementation(project(":common:otel"))
