@@ -30,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(AndroidJUnit4::class)
 class AgentResourceTest {
@@ -46,7 +47,7 @@ class AgentResourceTest {
         val testInstallationId = "550e8400e29b41d4a716446655440000"
         val mockAgentConfig = mock(AgentConfiguration::class.java)
 
-        val resource = AgentResource.allResource(context, testInstallationId, mockAgentConfig)
+        val resource = AgentResource.allResource(context, testInstallationId, null, mockAgentConfig)
 
         val actualId = resource.getAttribute(AttributeKey.stringKey("app.installation.id"))
         assertEquals(testInstallationId, actualId)
@@ -59,7 +60,7 @@ class AgentResourceTest {
         val mockAgentConfig = mock(AgentConfiguration::class.java)
         `when`(mockAgentConfig.deploymentEnvironment).thenReturn(testEnvironment)
 
-        val resource = AgentResource.allResource(context, testInstallationId, mockAgentConfig)
+        val resource = AgentResource.allResource(context, testInstallationId, null, mockAgentConfig)
 
         assertEquals(
             testEnvironment,
@@ -72,7 +73,7 @@ class AgentResourceTest {
     fun `allResource includes default OTel SDK resource attributes`() {
         val mockAgentConfig = mock(AgentConfiguration::class.java)
 
-        val resource = AgentResource.allResource(context, "test-id", mockAgentConfig)
+        val resource = AgentResource.allResource(context, "test-id", null, mockAgentConfig)
 
         assertNotNull(resource.getAttribute(AttributeKey.stringKey("telemetry.sdk.name")))
         assertNotNull(resource.getAttribute(AttributeKey.stringKey("telemetry.sdk.language")))
@@ -85,11 +86,47 @@ class AgentResourceTest {
         `when`(mockAgentConfig.appName).thenReturn("test-app")
         `when`(mockAgentConfig.deploymentEnvironment).thenReturn("test")
 
-        val allResource = AgentResource.allResource(context, "test-id", mockAgentConfig)
+        val allResource = AgentResource.allResource(context, "test-id", null, mockAgentConfig)
 
         val fromEmpty = Resource.empty().merge(allResource)
         val fromDefault = Resource.getDefault().merge(allResource)
 
         assertEquals(fromDefault.attributes, fromEmpty.attributes)
+    }
+
+    @Test
+    fun `allResource contains app previous version attribute`() {
+        val mockAgentConfig = mock(AgentConfiguration::class.java)
+
+        val resource = AgentResource.allResource(context, "test-id", "1.0.0", mockAgentConfig)
+
+        assertEquals("1.0.0", resource.getAttribute(AttributeKey.stringKey("app.previous_version")))
+    }
+
+    @Test
+    fun `allResource omits a missing or blank app previous version`() {
+        val mockAgentConfig = mock(AgentConfiguration::class.java)
+
+        listOf(null, "", " ").forEach { previousVersion ->
+            val resource = AgentResource.allResource(context, "test-id", previousVersion, mockAgentConfig)
+
+            assertNull(resource.getAttribute(AttributeKey.stringKey("app.previous_version")))
+        }
+    }
+
+    @Test
+    fun `appVersion prefers the configured version, then the package version name, then a fallback`() {
+        val mockAgentConfig = mock(AgentConfiguration::class.java)
+        val packageInfo = shadowOf(context.packageManager).getInternalMutablePackageInfo(context.packageName)
+        packageInfo.versionName = "2.0.0-package"
+
+        `when`(mockAgentConfig.appVersion).thenReturn("3.0.0-configured")
+        assertEquals("3.0.0-configured", AgentResource.appVersion(context, mockAgentConfig))
+
+        `when`(mockAgentConfig.appVersion).thenReturn(null)
+        assertEquals("2.0.0-package", AgentResource.appVersion(context, mockAgentConfig))
+
+        packageInfo.versionName = null
+        assertEquals("0.0.0", AgentResource.appVersion(context, mockAgentConfig))
     }
 }

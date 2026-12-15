@@ -25,52 +25,75 @@ import io.opentelemetry.sdk.trace.data.SpanData
 import java.util.concurrent.TimeUnit
 
 /**
- * Replaces [IAgentStorage.PENDING_APP_INSTALLATION_ID] in a resource with the stored app installation ID.
- * May wait for storage, so it is used only on export threads.
+ * Replaces [IAgentStorage.PENDING_APP_INSTALLATION_ID] and [IAgentStorage.PENDING_APP_PREVIOUS_VERSION] in a resource
+ * with the values in storage. May wait for storage, so it is used only on export threads.
  */
-internal object AppInstallationIdResource {
+internal object StoredAppResource {
 
-    private const val TAG = "AppInstallationIdResource"
+    private const val TAG = "StoredAppResource"
+    private val APP_VERSION_KEY: AttributeKey<String> = AttributeKey.stringKey("app.version")
     private val APP_INSTALLATION_ID_KEY: AttributeKey<String> = AttributeKey.stringKey("app.installation.id")
+    private val APP_PREVIOUS_VERSION_KEY: AttributeKey<String> = AttributeKey.stringKey("app.previous_version")
 
     /** OTLP marshalers group telemetry by resource identity, so a resource is completed only once. */
     private var lastCompleted: CompletedResource? = null
 
     fun complete(resource: Resource, storage: IAgentStorage): Resource =
-        if (resource.getAttribute(APP_INSTALLATION_ID_KEY) == IAgentStorage.PENDING_APP_INSTALLATION_ID) {
+        if (resource.hasPendingInstallationId() || resource.hasPendingPreviousVersion()) {
             completed(resource, storage)
         } else {
             resource
         }
 
     fun remove(resource: Resource): Resource = resource.toBuilder()
-        .removeIf { it == APP_INSTALLATION_ID_KEY }
+        .removeIf { it == APP_INSTALLATION_ID_KEY || it == APP_PREVIOUS_VERSION_KEY }
         .build()
 
     @Synchronized
     private fun completed(resource: Resource, storage: IAgentStorage): Resource {
         lastCompleted?.let { if (it.source === resource) return it.completed }
 
-        Logger.d(TAG, "Reading the app installation id from storage.")
+        Logger.d(TAG, "Reading the stored app attributes from storage.")
         val readStartNanos = System.nanoTime()
-        val appInstallationId = storage.readOrCreateAppInstallationId()
-        Logger.d(TAG) {
-            val readMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - readStartNanos)
-            "App installation id read from storage after $readMillis ms."
+        val builder = resource.toBuilder()
+
+        if (resource.hasPendingInstallationId()) {
+            builder.put(APP_INSTALLATION_ID_KEY, storage.readOrCreateAppInstallationId())
         }
 
-        val completed = resource.toBuilder()
-            .put(APP_INSTALLATION_ID_KEY, appInstallationId)
-            .build()
+        if (resource.hasPendingPreviousVersion()) {
+            val previousVersion = resource.getAttribute(APP_VERSION_KEY)
+                ?.let { storage.readOrUpdateAppPreviousVersion(it) }
+
+            // Omitted rather than emitted as an empty string when there is no previous version.
+            if (previousVersion == null) {
+                builder.removeIf { it == APP_PREVIOUS_VERSION_KEY }
+            } else {
+                builder.put(APP_PREVIOUS_VERSION_KEY, previousVersion)
+            }
+        }
+
+        Logger.d(TAG) {
+            val readMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - readStartNanos)
+            "Stored app attributes read from storage after $readMillis ms."
+        }
+
+        val completed = builder.build()
         lastCompleted = CompletedResource(resource, completed)
         return completed
     }
 
+    private fun Resource.hasPendingInstallationId(): Boolean =
+        getAttribute(APP_INSTALLATION_ID_KEY) == IAgentStorage.PENDING_APP_INSTALLATION_ID
+
+    private fun Resource.hasPendingPreviousVersion(): Boolean =
+        getAttribute(APP_PREVIOUS_VERSION_KEY) == IAgentStorage.PENDING_APP_PREVIOUS_VERSION
+
     private class CompletedResource(val source: Resource, val completed: Resource)
 }
 
-internal fun SpanData.withAppInstallationId(storage: IAgentStorage): SpanData {
-    val resource = AppInstallationIdResource.complete(resource, storage)
+internal fun SpanData.withStoredAppResource(storage: IAgentStorage): SpanData {
+    val resource = StoredAppResource.complete(resource, storage)
 
     return if (resource === this.resource) {
         this
