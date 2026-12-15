@@ -19,7 +19,6 @@ package com.splunk.rum.integration.startup
 import android.app.Application
 import android.content.Context
 import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
-import com.splunk.rum.agent.common.otel.extensions.toInstant
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import com.splunk.rum.common.logger.Logger
 import com.splunk.rum.common.utils.extensions.forEachFast
@@ -186,7 +185,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             .setAttribute(GlobalRumConstants.COMPONENT_KEY, RumConstants.COMPONENT_APP_START)
             .setAttribute(GlobalRumConstants.SCREEN_NAME_KEY, GlobalRumConstants.DEFAULT_SCREEN_NAME)
             .setAttribute(RumConstants.APP_START_TYPE_KEY, name)
-            .end(endTimestamp.toInstant())
+            .end(endTimestamp, TimeUnit.MILLISECONDS)
 
         Logger.d(TAG) { "reportEventInternal() - span sent successfully for: $name" }
     }
