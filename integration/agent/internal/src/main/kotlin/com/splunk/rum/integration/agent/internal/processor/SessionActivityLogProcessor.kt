@@ -43,14 +43,13 @@ import io.opentelemetry.sdk.logs.ReadWriteLogRecord
  *    activity cannot land on a session that ended in between.
  *
  * In case 1, activity is recorded only if that session is still the current one, so a log that arrives late cannot
- * keep a newer session alive. Session replay logs handle their session elsewhere. Here they only count as activity,
- * and only when background session creation is enabled.
+ * keep a newer session alive. The Session Replay processor handles activity for recording chunks after validating
+ * their session ID.
  */
 class SessionActivityLogProcessor(private val sessionManager: ISplunkSessionManager) : LogRecordProcessor {
     override fun onEmit(context: Context, logRecord: ReadWriteLogRecord) {
         val data = logRecord.toLogRecordData()
         if (data.instrumentationScopeInfo.name == GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME) {
-            if (sessionManager.allowBackgroundSessionCreation) sessionManager.trackSessionActivity()
             return
         }
 

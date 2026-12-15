@@ -24,7 +24,11 @@ import com.splunk.rum.integration.sessionreplay.SessionReplayModuleIntegration
 import com.splunk.rum.integration.sessionreplay.api.mapping.toCommon
 import com.splunk.rum.integration.sessionreplay.api.mapping.toSplunk
 
-class SessionReplay internal constructor(private val runtimeState: SessionReplayModuleIntegration.RuntimeState) {
+class SessionReplay internal constructor(
+    private val runtimeState: SessionReplayModuleIntegration.RuntimeState,
+    private val requestStart: () -> Unit,
+    private val requestStop: () -> Unit
+) {
 
     /**
      * Preferred configuration. The entered values represent only the preferred configuration. The resulting state may be different according to your
@@ -72,28 +76,14 @@ class SessionReplay internal constructor(private val runtimeState: SessionReplay
             return
         }
 
-        runtimeState.isRecordingRequested = true
-
-        if (runtimeState.isSessionDisabledBySampling) {
-            Logger.w(TAG, "start() - Session replay is disabled by sampling")
-            return
-        }
-
-        runtimeState.statusOverride = null
-        CommonSessionReplay.instance.start()
+        requestStart()
     }
 
     /**
      * Stops recording of a user activity.
      */
     fun stop() {
-        runtimeState.isRecordingRequested = false
-
-        if (runtimeState.isSessionDisabledBySampling) {
-            return
-        }
-
-        CommonSessionReplay.instance.stop()
+        requestStop()
     }
 
     companion object {
@@ -109,8 +99,12 @@ class SessionReplay internal constructor(private val runtimeState: SessionReplay
         val instance: SessionReplay
             get() = instanceInternal ?: throw IllegalStateException("Call install() first")
 
-        internal fun createInstance(runtimeState: SessionReplayModuleIntegration.RuntimeState) {
-            instanceInternal = SessionReplay(runtimeState)
+        internal fun createInstance(
+            runtimeState: SessionReplayModuleIntegration.RuntimeState,
+            requestStart: () -> Unit,
+            requestStop: () -> Unit
+        ) {
+            instanceInternal = SessionReplay(runtimeState, requestStart, requestStop)
         }
     }
 }

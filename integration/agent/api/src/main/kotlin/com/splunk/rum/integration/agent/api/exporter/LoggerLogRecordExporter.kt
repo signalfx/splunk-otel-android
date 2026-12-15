@@ -18,6 +18,7 @@ package com.splunk.rum.integration.agent.api.exporter
 
 import com.splunk.rum.agent.common.otel.extensions.joinToString
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
+import com.splunk.rum.agent.common.otel.internal.SessionReplayLogSession
 import com.splunk.rum.common.logger.Logger
 import com.splunk.rum.common.utils.extensions.forEachFast
 import com.splunk.rum.integration.agent.api.internal.StoredIdentityAttributes
@@ -47,11 +48,16 @@ internal class LoggerLogRecordExporter(private val storedIdentity: StoredIdentit
              *
              * This should be reworked into a more general solution that properly resolves the logging duplication.
              */
-            if (instrumentationScopeInfo.name != GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME) {
+            val sessionId = log.attributes.get(SessionReplayLogSession.VALIDATED_ID)
+            if (instrumentationScopeInfo.name != GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME ||
+                sessionId.isNullOrEmpty() || sessionId != log.attributes.get(GlobalRumConstants.SESSION_ID_KEY)
+            ) {
                 return@forEachFast
             }
 
             val resourceAttributes = storedIdentity.resourceAttributesIfRead(log.resource)
+
+            val attributes = log.attributes.toBuilder().remove(SessionReplayLogSession.VALIDATED_ID).build()
 
             Logger.i(TAG) {
                 "severityText=${log.severityText}, " +
@@ -62,7 +68,7 @@ internal class LoggerLogRecordExporter(private val storedIdentity: StoredIdentit
                     "spanId=${log.spanContext.spanId}, " +
                     "traceFlags=${log.spanContext.traceFlags}, " +
                     "resources=${resourceAttributes.joinToString(", ", "[", "]")}, " +
-                    "attributes=${log.attributes.joinToString(", ", "[", "]")}, " +
+                    "attributes=${attributes.joinToString(", ", "[", "]")}, " +
                     "totalAttributeCount=${log.totalAttributeCount}, " +
                     "instrumentationScopeInfo.name=${instrumentationScopeInfo.name}, " +
                     "instrumentationScopeInfo.version=${instrumentationScopeInfo.version}"

@@ -289,6 +289,72 @@ class SplunkSessionManagerTest {
     }
 
     @Test
+    fun `session replay keeps a late chunk within A and discards chunks crossing expiry`() {
+        val (storage, state) = storageMock()
+        var now = 1_000_000L
+        val manager = SplunkSessionManager(storage, false, storageExecutor, clock = { now })
+        manager.install(RuntimeEnvironment.getApplication())
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        val a = requireNotNull(manager.sessionSnapshot)
+        now += 10
+        activity.pause().stop()
+
+        val cutoff = now + 5
+        state.backgroundGraceDeadline = cutoff
+        assertEquals(a.sessionId, manager.sessionIdForReplay(a.sessionStart, cutoff))
+        assertNull(manager.sessionIdForReplay(a.sessionStart, cutoff + 1))
+        now = cutoff
+        manager.handleBackgroundGraceExpiry()
+        assertNull(manager.sessionId)
+        now += 100
+        activity.start().resume()
+        val b = requireNotNull(manager.sessionSnapshot)
+
+        assertNotEquals(a.sessionId, b.sessionId)
+        assertEquals(cutoff + 100, b.sessionStart)
+        assertEquals(a.sessionId, manager.sessionIdForReplay(a.sessionStart, cutoff))
+        assertNull(manager.sessionIdForReplay(a.sessionStart, cutoff + 1))
+        assertNull(manager.sessionIdForReplay(a.sessionStart, b.sessionStart + 1))
+        assertNull(manager.sessionIdForReplay(cutoff + 10, cutoff + 50)) // starts in the gap between A and B
+        assertEquals(b.sessionId, manager.sessionIdForReplay(b.sessionStart, b.sessionStart + 1))
+
+        state.sessionLastActivity = null
+        manager.trackSessionActivity(a.sessionId)
+        assertNull(state.sessionLastActivity)
+        activity.pause().stop().destroy()
+    }
+
+    @Test
+    fun `session replay chunk saved at a crash is matched to the crashed session after restart`() {
+        val (storage, _) = storageMock()
+        var now = 1_000_000L
+        val original = SplunkSessionManager(storage, false, storageExecutor, clock = { now })
+        original.reset()
+        original.install(RuntimeEnvironment.getApplication())
+        val firstActivity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        val crashedId = requireNotNull(original.sessionId)
+        val chunkStart = now + 10_000
+        val crashTime = now + 30_000
+        storageExecutor.awaitQueuedTasks()
+        AppStateObserver.listeners.clear() // the crash drops the manager without a background transition
+        AppStateObserver.detach()
+
+        now = crashTime + 5_000
+        val restarted = SplunkSessionManager(storage, false, storageExecutor, clock = { now })
+        restarted.reset()
+        restarted.install(RuntimeEnvironment.getApplication())
+        assertEquals(crashedId, restarted.sessionIdForReplay(chunkStart, crashTime))
+
+        val secondActivity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        val nextId = requireNotNull(restarted.sessionId)
+        assertNotEquals(crashedId, nextId)
+        assertEquals(crashedId, restarted.sessionIdForReplay(chunkStart, crashTime))
+        assertEquals(nextId, restarted.sessionIdForReplay(now, now + 1))
+        secondActivity.pause().stop().destroy()
+        firstActivity.pause().stop().destroy()
+    }
+
+    @Test
     fun `late install uses the already observed started Activity`() {
         val application: Application = RuntimeEnvironment.getApplication()
         AppStateObserver.attach(application)

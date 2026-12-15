@@ -17,9 +17,9 @@
 package com.splunk.rum.integration.agent.internal.processor
 
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
-import com.splunk.rum.integration.agent.internal.RumConstants
-import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
+import com.splunk.rum.agent.common.otel.internal.SessionReplayLogSession
 import com.splunk.rum.integration.agent.internal.session.SessionStartEmitter
+import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.logs.Logger
 import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.common.InstrumentationScopeInfo
@@ -27,82 +27,49 @@ import io.opentelemetry.sdk.logs.ReadWriteLogRecord
 import io.opentelemetry.sdk.logs.data.LogRecordData
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import org.mockito.Answers.RETURNS_SELF
-import org.mockito.ArgumentMatchers.anyString
-import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.mock
-import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 
 class SessionReplaySessionIdLogProcessorTest {
 
-    private val sessionManager = mock(ISplunkSessionManager::class.java)
-
     @Test
-    fun `missing session ID does not crash replay log processing`() {
-        val logRecord = mock(ReadWriteLogRecord::class.java, RETURNS_SELF)
-        val logRecordData = mock(LogRecordData::class.java)
-        `when`(logRecordData.instrumentationScopeInfo).thenReturn(
-            InstrumentationScopeInfo.builder(
-                GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME
-            ).build()
-        )
-        `when`(logRecordData.timestampEpochNanos).thenReturn(1_000_000_000L)
-        `when`(logRecord.toLogRecordData()).thenReturn(logRecordData)
-        val processor = SessionReplaySessionIdLogProcessor(sessionManager)
+    fun `only signals the session validated when the chunk was captured`() {
+        val signaled = mutableListOf<String>()
+        val processor = SessionReplaySessionIdLogProcessor { signaled += it }
 
-        processor.onEmit(Context.root(), logRecord)
+        processor.onEmit(Context.root(), mockLog("session-a", null))
+        processor.onEmit(Context.root(), mockLog("session-b", "session-a"))
+        processor.onEmit(Context.root(), mockLog("session-a", "session-a"))
 
-        verify(logRecord, never()).setAttribute(eq(GlobalRumConstants.SESSION_ID_KEY), anyString())
+        assertEquals(listOf("session-a"), signaled)
     }
 
     @Test
-    fun `passes the timestamp-resolved session id to the signal callback`() {
-        val logRecord = mock(ReadWriteLogRecord::class.java, RETURNS_SELF)
-        val logRecordData = mock(LogRecordData::class.java)
-        `when`(logRecordData.instrumentationScopeInfo).thenReturn(
-            InstrumentationScopeInfo.builder(
-                GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME
-            ).build()
-        )
-        `when`(logRecordData.timestampEpochNanos).thenReturn(1_000_000_000L)
-        `when`(logRecord.toLogRecordData()).thenReturn(logRecordData)
-        `when`(sessionManager.sessionId(1_000L)).thenReturn("session-a")
-        var signaledSessionId: String? = null
-        val onSessionSignal: (String) -> Unit = { signaledSessionId = it }
-        val processor = SessionReplaySessionIdLogProcessor(sessionManager, onSessionSignal)
-
-        processor.onEmit(Context.root(), logRecord)
-
-        verify(logRecord).setAttribute(GlobalRumConstants.SESSION_ID_KEY, "session-a")
-        verify(logRecord).setAttribute(RumConstants.SESSION_RUM_ID_KEY, "session-a")
-        assertEquals("session-a", signaledSessionId)
-    }
-
-    @Test
-    fun `failed session start does not interrupt replay log processing`() {
-        val logRecord = mock(ReadWriteLogRecord::class.java, RETURNS_SELF)
-        val logRecordData = mock(LogRecordData::class.java)
-        `when`(logRecordData.instrumentationScopeInfo).thenReturn(
-            InstrumentationScopeInfo.builder(
-                GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME
-            ).build()
-        )
-        `when`(logRecordData.timestampEpochNanos).thenReturn(1_000_000_000L)
-        `when`(logRecord.toLogRecordData()).thenReturn(logRecordData)
-        `when`(sessionManager.sessionId(1_000L)).thenReturn("session-a")
-        val failingLogger = mock(Logger::class.java)
-        `when`(failingLogger.logRecordBuilder()).thenThrow(IllegalStateException("simulated failure"))
+    fun `failed session start does not interrupt session replay log processing`() {
+        val logger = mock(Logger::class.java)
+        `when`(logger.logRecordBuilder()).thenThrow(IllegalStateException("simulated failure"))
         val emitter = SessionStartEmitter()
-        emitter.attach(failingLogger)
+        emitter.attach(logger)
         emitter.onSessionCreated("session-a", previousSessionId = null, timestamp = 1_000L)
-        val processor = SessionReplaySessionIdLogProcessor(sessionManager, emitter::emitIfPending)
 
-        processor.onEmit(Context.root(), logRecord)
+        SessionReplaySessionIdLogProcessor(emitter::emitIfPending)
+            .onEmit(Context.root(), mockLog("session-a", "session-a"))
 
-        verify(logRecord).setAttribute(GlobalRumConstants.SESSION_ID_KEY, "session-a")
-        verify(logRecord).setAttribute(RumConstants.SESSION_RUM_ID_KEY, "session-a")
-        verify(logRecord).setAttribute(RumConstants.SCRIPT_INSTANCE_KEY, "session-a".take(16))
+        verify(logger).logRecordBuilder()
+    }
+
+    private fun mockLog(sessionId: String, validatedId: String?): ReadWriteLogRecord {
+        val record = mock(ReadWriteLogRecord::class.java)
+        val data = mock(LogRecordData::class.java)
+        val attributes = Attributes.builder()
+            .put(GlobalRumConstants.SESSION_ID_KEY, sessionId)
+            .apply { validatedId?.let { put(SessionReplayLogSession.VALIDATED_ID, it) } }
+            .build()
+        `when`(data.attributes).thenReturn(attributes)
+        `when`(data.instrumentationScopeInfo)
+            .thenReturn(InstrumentationScopeInfo.create(GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME))
+        `when`(record.toLogRecordData()).thenReturn(data)
+        return record
     }
 }

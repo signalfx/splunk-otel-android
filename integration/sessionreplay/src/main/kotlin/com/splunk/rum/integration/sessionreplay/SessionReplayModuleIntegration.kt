@@ -18,6 +18,8 @@ package com.splunk.rum.integration.sessionreplay
 
 import android.app.Application
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebView
 import com.splunk.android.instrumentation.recording.core.api.DataListener
 import com.splunk.android.instrumentation.recording.core.api.Metadata
@@ -27,6 +29,8 @@ import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.extensions.containsAny
 import com.splunk.rum.agent.common.otel.extensions.toInstant
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
+import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
+import com.splunk.rum.agent.common.otel.internal.SessionReplayLogSession
 import com.splunk.rum.common.logger.Logger
 import com.splunk.rum.integration.agent.common.module.ModuleConfiguration
 import com.splunk.rum.integration.agent.internal.identification.ComposeElementIdentification
@@ -39,6 +43,8 @@ import com.splunk.rum.integration.sessionreplay.index.TimeIndex
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.common.Value
+import io.opentelemetry.api.trace.Tracer
+import io.opentelemetry.context.Context as OtelContext
 import java.util.concurrent.TimeUnit
 
 internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplayModuleConfiguration>(
@@ -46,14 +52,18 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
 ) {
     private const val TAG = "SessionReplayIntegration"
 
-    private val isRecordingForSessions: MutableSet<String> = mutableSetOf()
-
-    private var timeIndex: TimeIndex<Long> = TimeIndex()
-
-    private var currentSessionId: String? = null
-    private var isPendingSessionChange = false
-    private var isInstalled = false
+    private val captureLock = Any()
+    private val isRecordingForSessions = mutableSetOf<String>()
+    private val timeIndex = TimeIndex<Long>()
     private val runtimeState = RuntimeState()
+    private val recorderHandler = Handler(Looper.getMainLooper())
+    private val recorder = SessionReplayRecordingController(
+        { SessionReplay.instance.start() },
+        { SessionReplay.instance.stop() },
+        // newDataChunk() starts a chunk only when none is open. It does not split the open chunk.
+        { SessionReplay.instance.newDataChunk() },
+        ::updateSamplingStatus
+    )
 
     override val observesSessionChanges: Boolean = true
 
@@ -69,10 +79,8 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
         moduleConfigurations: List<ModuleConfiguration>
     ) {
         Logger.d(TAG, "onInstall()")
-        timeIndex.put(1)
-
         runtimeState.moduleConfiguration = moduleConfiguration
-        SplunkSessionReplay.createInstance(runtimeState)
+        SplunkSessionReplay.createInstance(runtimeState, recorder::start, recorder::stop)
 
         with(SessionReplay.instance) {
             dataListeners += sessionReplayDataListener
@@ -81,64 +89,27 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
             sensitivity.setViewClassSensitivity(WebView::class.java, null)
         }
 
-        isInstalled = true
-
-        if (isPendingSessionChange) {
-            isPendingSessionChange = false
-            processSessionChange()
-        }
+        val restoredId = if (sessionManager.allowBackgroundSessionCreation) sessionManager.sessionIdAtInstall else null
+        val samplingRate = moduleConfiguration.samplingRate
+        recorderHandler.post { recorder.install(restoredId) { samplingRate > Math.random() } }
     }
 
-    override fun onSessionChange(sessionId: String) {
-        super.onSessionChange(sessionId)
-
-        Logger.d(TAG, "onSessionChange()")
-        currentSessionId = sessionId
-        timeIndex.put(1)
-
-        processSessionChange()
+    override fun onSessionStart(session: SdkAssignedSession, timestamp: Long) {
+        synchronized(captureLock) { timeIndex.putAt(timestamp.toInstant(), 1) }
+        // Session manager callbacks can run under its lock. Run recorder work after the callback.
+        recorderHandler.post { recorder.sessionStarted(session.id) }
     }
 
-    private fun processSessionChange() {
-        if (!isInstalled) {
-            isPendingSessionChange = true
-            return
-        }
+    override fun onSessionEnd(sessionId: String, timestamp: Long) {
+        recorderHandler.post { recorder.sessionEnded(sessionId) }
+    }
 
-        val sampledOut = moduleConfiguration.samplingRate <= Math.random()
-
-        if (sampledOut) {
-            Logger.d(TAG) {
-                "onSessionChange() - Session replay for session '$currentSessionId' is disabled due to sampling rate"
-            }
-
-            if (runtimeState.isRecordingRequested && !runtimeState.isSessionDisabledBySampling) {
-                SessionReplay.instance.stop()
-            }
-
-            runtimeState.isSessionDisabledBySampling = true
-            runtimeState.statusOverride = Status.NotRecording(
-                cause = Status.NotRecording.Cause.DISABLED_BY_SAMPLING
-            )
-
-            return
-        }
-
-        val wasSampledOut = runtimeState.isSessionDisabledBySampling
-        runtimeState.isSessionDisabledBySampling = false
-
-        if ((runtimeState.statusOverride as? Status.NotRecording)?.cause ==
-            Status.NotRecording.Cause.DISABLED_BY_SAMPLING
-        ) {
+    private fun updateSamplingStatus(disabled: Boolean) {
+        val existing = runtimeState.statusOverride as? Status.NotRecording
+        if (disabled) {
+            runtimeState.statusOverride = Status.NotRecording(Status.NotRecording.Cause.DISABLED_BY_SAMPLING)
+        } else if (existing?.cause == Status.NotRecording.Cause.DISABLED_BY_SAMPLING) {
             runtimeState.statusOverride = null
-        }
-
-        when {
-            wasSampledOut && runtimeState.isRecordingRequested ->
-                SessionReplay.instance.start()
-            runtimeState.isRecordingRequested ->
-                SessionReplay.instance.newDataChunk()
-            else -> Unit
         }
     }
 
@@ -159,10 +130,14 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
 
             val instance = SplunkOpenTelemetrySdk.instance ?: return false
 
-            val sessionId = sessionManager.sessionId(metadata.startUnixMs) ?: return false
+            val sessionId = sessionManager.sessionIdForReplay(metadata.startUnixMs, metadata.endUnixMs)
+                ?: return false
 
-            val index = timeIndex.getAt(metadata.startUnixMs.toInstant()) ?: 1
-            timeIndex.putAt((metadata.endUnixMs - 1).toInstant(), index + 1)
+            val (index, reportRecording) = synchronized(captureLock) {
+                val chunkIndex = timeIndex.getAt(metadata.startUnixMs.toInstant()) ?: 1
+                timeIndex.putAt((metadata.endUnixMs - 1).toInstant(), chunkIndex + 1)
+                chunkIndex to isRecordingForSessions.add(sessionId)
+            }
 
             val metadataJson = metadata.toJSONObject()
             metadataJson.put("displayWireframe", shouldDisplayWireframe(globalAttributes))
@@ -184,22 +159,18 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
             sessionReplayDataBuilder.setBody(Value.of(data))
                 .setTimestamp(metadata.startUnixMs, TimeUnit.MILLISECONDS)
                 .setAllAttributes(attributes)
+                .setAttribute(SessionReplayLogSession.VALIDATED_ID, sessionId)
+                .setAttribute(GlobalRumConstants.SESSION_ID_KEY, sessionId)
+                .setAttribute(SessionReplayLogSession.RUM_ID, sessionId)
+                .setAttribute(SessionReplayLogSession.SCRIPT_INSTANCE, sessionId.take(16))
                 .emit()
 
-            if (!isRecordingForSessions.contains(sessionId)) {
-                isRecordingForSessions.add(sessionId)
-                instance.sdkLoggerProvider
-                    .get(GlobalRumConstants.RUM_TRACER_NAME)
-                    .logRecordBuilder()
-                    .setTimestamp(metadata.startUnixMs, TimeUnit.MILLISECONDS)
-                    .setAttribute(
-                        GlobalRumConstants.LOG_EVENT_NAME_KEY,
-                        RumConstants.SESSION_REPLAY_IS_RECORDING_EVENT_NAME
-                    )
-                    .setAttribute(GlobalRumConstants.COMPONENT_KEY, RumConstants.COMPONENT_SESSION_REPLAY)
-                    .setAttribute(RumConstants.SESSION_REPLAY_KEY, RumConstants.SESSION_REPLAY_PROVIDER)
-                    .setAttribute(GlobalRumConstants.SESSION_ID_KEY, sessionId)
-                    .emit()
+            if (reportRecording) {
+                emitSessionReplayRecordingMarker(
+                    instance.getTracer(GlobalRumConstants.RUM_TRACER_NAME),
+                    sessionId,
+                    metadata.startUnixMs
+                )
             }
 
             return true
@@ -210,10 +181,22 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
         )
     }
 
-    internal data class RuntimeState(
-        var moduleConfiguration: SessionReplayModuleConfiguration? = null,
-        var statusOverride: Status? = null,
-        var isRecordingRequested: Boolean = false,
-        var isSessionDisabledBySampling: Boolean = false
-    )
+    internal class RuntimeState {
+        @Volatile
+        var moduleConfiguration: SessionReplayModuleConfiguration? = null
+
+        @Volatile
+        var statusOverride: Status? = null
+    }
+}
+
+internal fun emitSessionReplayRecordingMarker(tracer: Tracer, sessionId: String, timestampMs: Long) {
+    val context = OtelContext.current().with(SdkAssignedSession.CONTEXT_KEY, SdkAssignedSession(sessionId, null))
+    tracer.spanBuilder(RumConstants.SESSION_REPLAY_IS_RECORDING_EVENT_NAME)
+        .setParent(context)
+        .setStartTimestamp(timestampMs, TimeUnit.MILLISECONDS)
+        .setAttribute(GlobalRumConstants.COMPONENT_KEY, RumConstants.COMPONENT_SESSION_REPLAY)
+        .setAttribute(RumConstants.SESSION_REPLAY_KEY, RumConstants.SESSION_REPLAY_PROVIDER)
+        .startSpan()
+        .end(timestampMs, TimeUnit.MILLISECONDS)
 }

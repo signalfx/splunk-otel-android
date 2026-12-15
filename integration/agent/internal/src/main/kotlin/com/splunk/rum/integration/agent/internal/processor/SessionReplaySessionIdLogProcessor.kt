@@ -17,30 +17,18 @@
 package com.splunk.rum.integration.agent.internal.processor
 
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
-import com.splunk.rum.integration.agent.internal.RumConstants
-import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
+import com.splunk.rum.agent.common.otel.internal.SessionReplayLogSession
 import io.opentelemetry.context.Context
 import io.opentelemetry.sdk.logs.LogRecordProcessor
 import io.opentelemetry.sdk.logs.ReadWriteLogRecord
 
-class SessionReplaySessionIdLogProcessor(
-    private val sessionManager: ISplunkSessionManager,
-    private val onSessionSignal: (String) -> Unit = { _ -> }
-) : LogRecordProcessor {
+class SessionReplaySessionIdLogProcessor(private val onSessionSignal: (String) -> Unit = { _ -> }) :
+    LogRecordProcessor {
     override fun onEmit(context: Context, logRecord: ReadWriteLogRecord) {
-        val logRecordData = logRecord.toLogRecordData()
-        if (logRecordData.instrumentationScopeInfo.name ==
-            GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME
-        ) {
-            val id = sessionManager.sessionId(logRecordData.timestampEpochNanos / 1_000_000) ?: return
-            logRecord.setAttribute(GlobalRumConstants.SESSION_ID_KEY, id)
-                .setAttribute(RumConstants.SESSION_RUM_ID_KEY, id)
-                .setAttribute(RumConstants.SCRIPT_INSTANCE_KEY, id.take(SCRIPT_ID_LENGTH))
-            onSessionSignal(id)
+        val data = logRecord.toLogRecordData()
+        if (data.instrumentationScopeInfo.name == GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME) {
+            val id = data.attributes.get(SessionReplayLogSession.VALIDATED_ID)?.takeIf(String::isNotEmpty) ?: return
+            if (data.attributes.get(GlobalRumConstants.SESSION_ID_KEY) == id) onSessionSignal(id)
         }
-    }
-
-    private companion object {
-        const val SCRIPT_ID_LENGTH = 16
     }
 }

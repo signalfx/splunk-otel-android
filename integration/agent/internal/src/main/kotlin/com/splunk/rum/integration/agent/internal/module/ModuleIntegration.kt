@@ -66,6 +66,10 @@ abstract class ModuleIntegration<T : ModuleConfiguration>(protected val defaultM
 
     protected open fun onSessionChange(session: SdkAssignedSession) = onSessionChange(session.id)
 
+    protected open fun onSessionStart(session: SdkAssignedSession, timestamp: Long) = onSessionChange(session)
+
+    protected open fun onSessionEnd(sessionId: String, timestamp: Long) {}
+
     private val installationListener = object : AgentIntegration.Listener {
         override fun onSessionManagerReady(sessionManager: ISplunkSessionManager) {
             this@ModuleIntegration.sessionManager = sessionManager
@@ -103,7 +107,11 @@ abstract class ModuleIntegration<T : ModuleConfiguration>(protected val defaultM
         }
 
         override fun onSessionStarted(session: SdkAssignedSession, timestamp: Long) {
-            onSessionChange(session)
+            onSessionStart(session, timestamp)
+        }
+
+        override fun onSessionEnded(sessionId: String, timestamp: Long) {
+            onSessionEnd(sessionId, timestamp)
         }
     }
 }
