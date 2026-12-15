@@ -17,7 +17,7 @@
 package com.splunk.rum.agent.common.otel
 
 import android.app.Application
-import com.splunk.rum.agent.common.otel.internal.AppInstallationIdResource
+import com.splunk.rum.agent.common.otel.internal.StoredAppResource
 import com.splunk.rum.agent.common.otel.logRecord.AndroidLogRecordExporter
 import com.splunk.rum.agent.common.otel.span.AndroidSpanExporter
 import com.splunk.rum.agent.common.otel.span.CrashSpanGate
@@ -122,7 +122,7 @@ class OpenTelemetryInitializer(
 
     private fun createLoggerProvider(): SdkLoggerProvider {
         val builder = SdkLoggerProvider.builder()
-            .setResource(AppInstallationIdResource.remove(resource))
+            .setResource(StoredAppResource.remove(resource))
 
         logRecordProcessors.forEach { builder.addLogRecordProcessor(it) }
 
