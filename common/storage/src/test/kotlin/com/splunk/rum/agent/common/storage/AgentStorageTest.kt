@@ -26,6 +26,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -408,15 +409,57 @@ class AgentStorageTest {
         assertEquals(config, storage.readEndpointConfig())
     }
 
-    // --- Session ID history tests ---
+    @Test
+    fun `session start is stored until deleted`() {
+        storage.writeSessionStart(100)
+
+        assertEquals(100L, storage.readSessionStart())
+
+        storage.deleteSessionStart()
+
+        assertNull(storage.readSessionStart())
+    }
 
     @Test
-    fun `readSessionIds returns stored history`() {
-        val sessionIds = listOf(SessionId("first", 100), SessionId("second", 200))
+    fun `readLegacySessionIds returns the history written by older SDK versions`() {
+        AgentPreferencesStore.obtain(context)
+            .putString("SESSION_IDS", """[{"id":"first","validFrom":100},{"id":"second","validFrom":200}]""")
 
-        storage.writeSessionIds(sessionIds)
+        assertEquals(listOf(SessionId("first", 100), SessionId("second", 200)), storage.readLegacySessionIds())
+    }
 
-        assertEquals(sessionIds, storage.readSessionIds())
+    @Test
+    fun `readLegacySessionIds returns no history when the stored history is not valid JSON`() {
+        AgentPreferencesStore.obtain(context).putString("SESSION_IDS", """[{"id":"first","validFrom":1""")
+
+        assertEquals(emptyList<SessionId>(), storage.readLegacySessionIds())
+        assertTrue("the malformed history is still deleted by the migration", storage.hasLegacySessionIds())
+    }
+
+    @Test
+    fun `readLegacySessionIds returns no history when a stored entry is malformed`() {
+        AgentPreferencesStore.obtain(context)
+            .putString("SESSION_IDS", """[{"id":"first","validFrom":100},{"id":"second"}]""")
+
+        assertEquals(emptyList<SessionId>(), storage.readLegacySessionIds())
+    }
+
+    @Test
+    fun `readLegacySessionIds returns no history when there is none`() {
+        assertEquals(emptyList<SessionId>(), storage.readLegacySessionIds())
+        assertFalse(storage.hasLegacySessionIds())
+    }
+
+    @Test
+    fun `deleteLegacySessionIds deletes the history written by older SDK versions`() {
+        AgentPreferencesStore.obtain(context).putString("SESSION_IDS", """[{"id":"first","validFrom":100}]""")
+
+        assertTrue(storage.hasLegacySessionIds())
+
+        storage.deleteLegacySessionIds()
+
+        assertFalse(storage.hasLegacySessionIds())
+        assertEquals(emptyList<SessionId>(), storage.readLegacySessionIds())
     }
 
     private fun resetProcessStorage() {

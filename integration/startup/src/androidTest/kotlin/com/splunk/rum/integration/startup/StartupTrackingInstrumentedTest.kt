@@ -633,7 +633,7 @@ class StartupTrackingInstrumentedTest {
 
         override fun trackSessionActivity() = Unit
         override fun reset() = Unit
-        override fun sessionId(timestamp: Long): String = sessionId
+        override fun legacySessionId(timestamp: Long): String? = null
     }
 
     private companion object {

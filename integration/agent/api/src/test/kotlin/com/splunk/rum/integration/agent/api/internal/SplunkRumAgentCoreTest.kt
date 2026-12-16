@@ -205,6 +205,22 @@ class SplunkRumAgentCoreTest {
     }
 
     @Test
+    fun `install migrates the legacy session history on the storage executor`() {
+        val storageExecutor = QueuedExecutor()
+
+        installSplunkRumAgent(mock(IAgentStorage::class.java), storageExecutor)
+
+        verify(mockSessionManager, never()).migrateLegacySessionIds(anyMigration())
+
+        storageExecutor.runQueuedTasks()
+
+        verify(mockSessionManager).migrateLegacySessionIds(anyMigration())
+    }
+
+    private fun anyMigration(): ((Long) -> String?) -> Boolean =
+        org.mockito.ArgumentMatchers.any<((Long) -> String?) -> Boolean>() ?: { true }
+
+    @Test
     fun `install records the app version without a previous version on first run`() {
         `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
 
@@ -291,7 +307,6 @@ class SplunkRumAgentCoreTest {
             writeAppInstallationId("stored-installation-id")
             writeAppVersion(PREVIOUS_VERSION)
             writeAnonymousUserId("stored-user-id")
-            writeSessionIds(listOf(previousSession))
             commit()
         }
         resetAgentStorageSingleton()
@@ -299,6 +314,10 @@ class SplunkRumAgentCoreTest {
         val allowPreferencesLoad = CountDownLatch(1)
         val preferencesLoadFinished = AtomicBoolean(false)
         val preferencesFile = File(testStorageDir, "1/preferences/preferences.dat")
+
+        Preferences.create { FileSimplePermanentCache(preferencesFile, FileManagerFactory.createPlainFileManager()) }
+            .putString("SESSION_IDS", """[{"id":"${previousSession.id}","validFrom":${previousSession.validFrom}}]""")
+            .commit()
         setAgentPreferences(
             Preferences.create {
                 allowPreferencesLoad.await(10, TimeUnit.SECONDS)
@@ -344,8 +363,18 @@ class SplunkRumAgentCoreTest {
         assertEquals("stored-user-id", agentStorage.readAnonymousUserId())
 
         val sessionManager = (splunkRum.session as Session).sessionManager
-        assertEquals(previousSession.id, sessionManager.sessionId(previousSession.validFrom))
-        assertEquals(sessionId, sessionManager.sessionId(System.currentTimeMillis()))
+        assertEquals(sessionId, sessionManager.sessionSnapshot.sessionId)
+
+        awaitUntil { !agentStorage.hasLegacySessionIds() }
+        assertEquals(emptyList<SessionId>(), agentStorage.readLegacySessionIds())
+    }
+
+    private fun awaitUntil(timeoutMs: Long = 5_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition()) {
+            check(System.currentTimeMillis() < deadline) { "Condition not met within $timeoutMs ms" }
+            Thread.sleep(10)
+        }
     }
 
     @Test

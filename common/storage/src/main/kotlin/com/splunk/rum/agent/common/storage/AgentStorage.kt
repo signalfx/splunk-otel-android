@@ -303,19 +303,30 @@ class AgentStorage private constructor(context: Context, private val preferences
         file.delete()
     }
 
-    override fun readSessionIds(): List<SessionId> {
+    override fun writeSessionStart(value: Long) {
+        preferences.putLong(SESSION_START, value)
+    }
+
+    override fun readSessionStart(): Long? = preferences.getLong(SESSION_START)
+
+    override fun deleteSessionStart() {
+        preferences.remove(SESSION_START)
+    }
+
+    override fun readLegacySessionIds(): List<SessionId> {
         val value = preferences.getString(SESSION_IDS)
         if (value.isNullOrBlank()) return emptyList()
 
-        val sessionIds = value.toJSONArray()
         return runCatching {
+            val sessionIds = value.toJSONArray()
             (0 until sessionIds.length()).map { sessionIds.getJSONObject(it) }.map { SessionId.fromJSONObject(it) }
         }.getOrElse { emptyList() }
     }
 
-    override fun writeSessionIds(sessionIds: List<SessionId>) {
-        val json = sessionIds.toJSONArray { array, item -> array.put(item.toJsonObject()) }.toString()
-        preferences.putString(SESSION_IDS, json)
+    override fun hasLegacySessionIds(): Boolean = SESSION_IDS in preferences
+
+    override fun deleteLegacySessionIds() {
+        if (SESSION_IDS in preferences) preferences.remove(SESSION_IDS)
     }
 
     override fun getLogs(olderThan: Long): List<File> = logDir.listFiles()?.filter {
@@ -452,7 +463,10 @@ class AgentStorage private constructor(context: Context, private val preferences
         private const val SESSION_ID = "SESSION_ID"
 
         private const val ANONYMOUS_USER_ID = "ANONYMOUS_USER_ID"
+
+        /** TODO: Migration (DEMRUM-7196). Written by SDK 2.4.0 and older, see [readLegacySessionIds]. */
         private const val SESSION_IDS = "SESSION_IDS"
+        private const val SESSION_START = "SESSION_START"
         private const val SESSION_VALID_UNTIL = "SESSION_VALID_UNTIL"
         private const val SESSION_VALID_UNTIL_IN_BACKGROUND = "SESSION_VALID_UNTIL_IN_BACKGROUND"
         private const val SESSION_LAST_ACTIVITY = "SESSION_LAST_ACTIVITY"

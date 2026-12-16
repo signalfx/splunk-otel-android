@@ -63,6 +63,15 @@ abstract class ModuleIntegration<T : ModuleConfiguration>(protected val defaultM
     protected open fun onSessionChange(sessionId: String) {
     }
 
+    /**
+     * Stores the session of the module's data recorded by SDK 2.4.0 and older with the data, as [legacySessionId] tells
+     * it by the time the data was recorded, so that the legacy session history can be deleted. Called on a background
+     * thread. Returns false if it could not finish, in which case it is called again at the next app start.
+     *
+     * TODO: Migration (DEMRUM-7196). Remove together with ISplunkSessionManager.migrateLegacySessionIds().
+     */
+    protected open fun migrateLegacySessionIds(legacySessionId: (timestamp: Long) -> String?): Boolean = true
+
     private val installationListener = object : AgentIntegration.Listener {
         override fun onSessionManagerReady(sessionManager: ISplunkSessionManager) {
             this@ModuleIntegration.sessionManager = sessionManager
@@ -92,6 +101,9 @@ abstract class ModuleIntegration<T : ModuleConfiguration>(protected val defaultM
         override fun onInstallSkipped() {
             this@ModuleIntegration.onInstallSkipped()
         }
+
+        override fun migrateLegacySessionIds(legacySessionId: (timestamp: Long) -> String?): Boolean =
+            this@ModuleIntegration.migrateLegacySessionIds(legacySessionId)
     }
 
     private val sessionChangeListener = object : SplunkSessionManager.SessionListener {

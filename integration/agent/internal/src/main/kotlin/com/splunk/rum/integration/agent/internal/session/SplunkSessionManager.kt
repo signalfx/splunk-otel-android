@@ -23,17 +23,11 @@ import com.splunk.rum.agent.common.storage.SessionId as SessionIdStorageData
 import com.splunk.rum.common.utils.AppStateObserver
 import com.splunk.rum.common.utils.extensions.forEachFast
 import com.splunk.rum.common.utils.extensions.safeSchedule
-import com.splunk.rum.common.utils.extensions.safeSubmit
-import com.splunk.rum.common.utils.thread.NamedThreadFactory
 import com.splunk.rum.integration.agent.internal.id.SessionId
 import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager.SessionListener
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 
 interface ISplunkSessionManager {
     val sessionId: String
@@ -50,7 +44,24 @@ interface ISplunkSessionManager {
     fun install(application: Application)
     fun trackSessionActivity()
     fun reset()
-    fun sessionId(timestamp: Long): String?
+
+    /**
+     * Returns the session that was active at [timestamp] according to the session history that SDK 2.4.0 and older
+     * wrote, or null if the history has no such session. Only for Session Replay data that those versions recorded,
+     * because it does not carry its session ID.
+     *
+     * TODO: Migration (DEMRUM-7196). Remove once Session Replay data recorded by SDK 2.4.0 and older can no longer arrive.
+     */
+    fun legacySessionId(timestamp: Long): String?
+
+    /**
+     * Lets [migrate] store the sessions of the data recorded by SDK 2.4.0 and older with the data, giving it
+     * [legacySessionId], and deletes the session history those versions wrote once [migrate] finishes. It waits until
+     * the stored preferences are loaded, so it must not run on the main thread.
+     *
+     * TODO: Migration (DEMRUM-7196). Remove together with [legacySessionId].
+     */
+    fun migrateLegacySessionIds(migrate: (legacySessionId: (timestamp: Long) -> String?) -> Boolean) = Unit
 }
 
 object NoOpSplunkSessionManager : ISplunkSessionManager {
@@ -64,12 +75,11 @@ object NoOpSplunkSessionManager : ISplunkSessionManager {
     override fun trackSessionActivity() = Unit
     override fun reset() = Unit
 
-    override fun sessionId(timestamp: Long): String = ""
+    override fun legacySessionId(timestamp: Long): String? = null
 }
 
 class SplunkSessionManager internal constructor(
     private val agentStorage: IAgentStorage,
-    private val storageExecutor: ExecutorService = newStorageExecutor(),
     private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(),
     private val onSessionCreated: (String, String?, Long) -> Unit = { _, _, _ -> }
 ) : ISplunkSessionManager {
@@ -77,19 +87,18 @@ class SplunkSessionManager internal constructor(
 
     private var sessionValidityWatcher: ScheduledFuture<*>? = null
 
-    /** Sessions created by this instance, in creation order. Guarded by this instance's monitor. */
-    private val createdSessionIds = mutableListOf<SessionIdStorageData>()
-
     /**
-     * Session history written before this instance was created. It must be read before this instance
-     * writes the history for the first time, otherwise it would already contain [createdSessionIds].
+     * The session history that SDK 2.4.0 and older wrote. It is read only when needed, because reading it waits until
+     * the stored preferences are loaded.
+     *
+     * TODO: Migration (DEMRUM-7196). Remove together with [legacySessionId].
      */
-    private val persistedSessionIds: List<SessionIdStorageData> by lazy { agentStorage.readSessionIds() }
+    private val legacySessionIds: List<SessionIdStorageData> by lazy { agentStorage.readLegacySessionIds() }
 
     override val sessionSnapshot: SessionSnapshot
         @Synchronized get() {
             val id = createNewSessionIfNeeded()
-            val start = findSessionStart(id) ?: System.currentTimeMillis()
+            val start = agentStorage.readSessionStart() ?: System.currentTimeMillis()
             val lastActivity = agentStorage.readSessionLastActivity() ?: start
             return SessionSnapshot(id, start, lastActivity)
         }
@@ -136,23 +145,14 @@ class SplunkSessionManager internal constructor(
         clearLastSession()
     }
 
-    override fun sessionId(timestamp: Long): String? {
-        val created = synchronized(this) { createdSessionIds.toList() }
+    override fun legacySessionId(timestamp: Long): String? =
+        legacySessionIds.filter { it.validFrom <= timestamp }.maxByOrNull { it.validFrom }?.id
 
-        return (created.latestValidAt(timestamp) ?: persistedSessionIds.latestValidAt(timestamp))?.id
-    }
+    override fun migrateLegacySessionIds(migrate: (legacySessionId: (timestamp: Long) -> String?) -> Boolean) {
+        if (!agentStorage.hasLegacySessionIds()) return
 
-    private fun List<SessionIdStorageData>.latestValidAt(timestamp: Long): SessionIdStorageData? =
-        filter { it.validFrom <= timestamp }.maxByOrNull { it.validFrom }
-
-    private fun findSessionStart(id: String): Long? = createdSessionIds.lastOrNull { it.id == id }?.validFrom
-        ?: persistedSessionIds.lastOrNull { it.id == id }?.validFrom
-
-    private fun persistSessionIds() {
-        storageExecutor.safeSubmit {
-            val persisted = persistedSessionIds
-            val created = synchronized(this@SplunkSessionManager) { createdSessionIds.toList() }
-            agentStorage.writeSessionIds(persisted + created)
+        if (runCatching { migrate(::legacySessionId) }.getOrDefault(false)) {
+            agentStorage.deleteLegacySessionIds()
         }
     }
 
@@ -186,9 +186,8 @@ class SplunkSessionManager internal constructor(
 
         val newSessionId = SessionId.generate()
         sessionId = newSessionId
+        agentStorage.writeSessionStart(now)
         onSessionCreated(newSessionId, previousSessionId, now)
-        createdSessionIds.add(SessionIdStorageData(newSessionId, now))
-        persistSessionIds()
         sessionListeners.forEachFast { it.onSessionChanged(newSessionId, now) }
         return newSessionId
     }
@@ -205,6 +204,7 @@ class SplunkSessionManager internal constructor(
         deleteSessionValidationTime()
         deleteSessionInBackgroundValidationTime()
         deleteSessionLastActivity()
+        agentStorage.deleteSessionStart()
         agentStorage.deleteSessionId()
     }
 
@@ -266,16 +266,5 @@ class SplunkSessionManager internal constructor(
     private companion object {
         const val DEFAULT_SESSION_BACKGROUND_TIMEOUT = 15L * 60L * 1000L // 15m
         const val DEFAULT_SESSION_LENGTH = 4L * 60L * 60L * 1000L // 4h
-        const val STORAGE_THREAD_KEEP_ALIVE_SECONDS = 5L
-
-        /** Runs tasks in submission order on a single thread that ends when idle. */
-        fun newStorageExecutor(): ExecutorService = ThreadPoolExecutor(
-            0,
-            1,
-            STORAGE_THREAD_KEEP_ALIVE_SECONDS,
-            TimeUnit.SECONDS,
-            LinkedBlockingQueue(),
-            NamedThreadFactory("SplunkSessionStorage")
-        )
     }
 }

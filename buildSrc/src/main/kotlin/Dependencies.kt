@@ -81,7 +81,7 @@ object Dependencies {
     }
 
     object SessionReplay {
-        private const val version = "1.1.7"
+        private const val version = "1.1.8"
 
         const val instrumentationSessionRecordingCore = "com.splunk.android:sr-instrumentation-session-recording-core:$version"
         const val instrumentationSessionRecordingFrameCapturer = "com.splunk.android:sr-instrumentation-session-recording-frame-capturer:$version"

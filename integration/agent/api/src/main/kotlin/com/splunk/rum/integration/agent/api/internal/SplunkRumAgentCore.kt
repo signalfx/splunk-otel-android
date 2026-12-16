@@ -70,7 +70,7 @@ internal object SplunkRumAgentCore {
         globalAttributes: MutableAttributes,
         offlineOtelDataProcessor: OfflineOtelDataProcessor,
         storageExecutor: Executor =
-            Executor { runOnBackgroundThread(name = "SplunkStoredAppAttributes", block = it::run) }
+            Executor { runOnBackgroundThread(name = "SplunkStorage", block = it::run) }
     ): OpenTelemetry {
         // Sampling.
         val shouldBeRunning = when (val samplingRate = agentConfiguration.session.samplingRate.coerceIn(0.0, 1.0)) {
@@ -110,15 +110,16 @@ internal object SplunkRumAgentCore {
         // Track the exact value reported as app.version, including a customer-configured version or the fallback.
         val appVersion = agentResource.getAttribute(APP_VERSION_KEY).orEmpty()
 
+        val agentIntegration = AgentIntegration.obtainInstance(application)
+
         val appInstallationId = AtomicReference<String>()
         val appPreviousVersion = AtomicReference<StoredAppPreviousVersion>()
         storageExecutor.execute {
             appInstallationId.set(storage.readOrCreateAppInstallationId())
             appPreviousVersion.set(StoredAppPreviousVersion(storage.readOrUpdateAppPreviousVersion(appVersion)))
+            sessionManager.migrateLegacySessionIds(agentIntegration::migrateLegacySessionIds)
         }
         val storedIdentity = StoredIdentityAttributes(appInstallationId, appPreviousVersion, userManager)
-
-        val agentIntegration = AgentIntegration.obtainInstance(application)
 
         // Resolve the pending user ID before the customer interceptor sees the span. Release session.start
         // only after a span survives the customer interceptor. This avoids creating a session containing
@@ -151,7 +152,7 @@ internal object SplunkRumAgentCore {
             .addLogRecordProcessor(SessionActivityLogProcessor(sessionManager))
             // Session Replay module is special case of Log Records that are NOT converted to Spans.
             .addLogRecordProcessor(
-                SessionReplaySessionIdLogProcessor(sessionManager) { sessionId ->
+                SessionReplaySessionIdLogProcessor { sessionId ->
                     agentIntegration.emitSessionStartIfPending(sessionId)
                 }
             )

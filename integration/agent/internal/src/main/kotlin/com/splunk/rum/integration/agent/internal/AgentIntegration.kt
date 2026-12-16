@@ -72,6 +72,16 @@ class AgentIntegration private constructor(@Suppress("UNUSED_PARAMETER") context
         listeners.forEachFast { it.onPostInstall() }
     }
 
+    /**
+     * Lets every module store the session of its data recorded by SDK 2.4.0 and older with the data, see
+     * [ISplunkSessionManager.migrateLegacySessionIds]. Modules read and write their storage, so do not call it on the
+     * main thread. Returns false if a module could not finish.
+     *
+     * TODO: Migration (DEMRUM-7196). Remove together with ISplunkSessionManager.migrateLegacySessionIds().
+     */
+    fun migrateLegacySessionIds(legacySessionId: (timestamp: Long) -> String?): Boolean =
+        listeners.toList().map { it.migrateLegacySessionIds(legacySessionId) }.all { it }
+
     /** Emits the pending session.start after application telemetry has been accepted. */
     fun emitSessionStartIfPending(sessionId: String? = null) {
         sessionStartEmitter.emitIfPending(sessionId)
@@ -99,6 +109,8 @@ class AgentIntegration private constructor(@Suppress("UNUSED_PARAMETER") context
         fun onPostInstall()
 
         fun onInstallSkipped() {}
+
+        fun migrateLegacySessionIds(legacySessionId: (timestamp: Long) -> String?): Boolean = true
     }
 
     companion object {
