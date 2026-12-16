@@ -17,6 +17,7 @@
 package com.splunk.rum.integration.agent.internal.processor
 
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
+import com.splunk.rum.common.logger.Logger
 import com.splunk.rum.integration.agent.internal.RumConstants
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import io.opentelemetry.context.Context
@@ -32,7 +33,14 @@ class SessionReplaySessionIdLogProcessor(
         if (logRecordData.instrumentationScopeInfo.name ==
             GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME
         ) {
-            val id = sessionManager.sessionId(logRecordData.timestampEpochNanos / 1_000_000)
+            val timestamp = logRecordData.timestampEpochNanos / 1_000_000
+            val id = sessionManager.sessionId(timestamp)
+
+            if (id == null) {
+                Logger.w(TAG, "onEmit() - No session found for session replay record at $timestamp")
+                return
+            }
+
             logRecord.setAttribute(GlobalRumConstants.SESSION_ID_KEY, id)
                 .setAttribute(RumConstants.SESSION_RUM_ID_KEY, id)
                 .setAttribute(RumConstants.SCRIPT_INSTANCE_KEY, id.take(SCRIPT_ID_LENGTH))
@@ -41,6 +49,7 @@ class SessionReplaySessionIdLogProcessor(
     }
 
     private companion object {
+        const val TAG = "SessionReplaySessionIdLogProcessor"
         const val SCRIPT_ID_LENGTH = 16
     }
 }

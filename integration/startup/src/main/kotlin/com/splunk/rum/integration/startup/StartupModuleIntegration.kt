@@ -33,6 +33,7 @@ import com.splunk.rum.startup.ApplicationStartupTimekeeper
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.trace.Span
 import io.opentelemetry.context.Context as OtelContext
+import io.opentelemetry.sdk.trace.ReadableSpan
 import io.opentelemetry.sdk.trace.SdkTracerProvider
 import java.util.concurrent.TimeUnit
 
@@ -45,6 +46,12 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
     private val lock = Any()
 
     private val cache: MutableList<StartupData> = mutableListOf()
+
+    private var installationSessionId: String? = null
+    private var latestSdkSessionId: String? = null
+    private var sdkSessionChangeCount = 0L
+
+    override val observesSessionChanges: Boolean = true
 
     @Volatile
     private var isInitializationReported = false
@@ -63,6 +70,21 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         moduleConfigurations: List<ModuleConfiguration>
     ) {
         Logger.d(TAG, "onInstall()")
+        val originalSessionId = sessionManager.sessionIdAtInstall
+        synchronized(lock) {
+            installationSessionId = originalSessionId
+            // Restoring a session does not notify listeners. Keep any newer ID already observed.
+            if (latestSdkSessionId == null) {
+                latestSdkSessionId = originalSessionId
+            }
+        }
+    }
+
+    override fun onSessionChange(sessionId: String) {
+        synchronized(lock) {
+            latestSdkSessionId = sessionId.takeIf { it.isNotEmpty() }
+            sdkSessionChangeCount++
+        }
     }
 
     override fun onPostInstall() {
@@ -142,13 +164,20 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             }
         }
 
+        // AppStart creation can rotate the session; compare SDK state before and after.
+        val ownershipBefore = if (shouldReportInitialization) sdkSessionOwnership() else null
         val span = provider.get(GlobalRumConstants.RUM_TRACER_NAME)
             .spanBuilder(RumConstants.APP_START_SPAN_NAME)
             .setStartTimestamp(startTimestamp, TimeUnit.MILLISECONDS)
             .startSpan()
 
         if (shouldReportInitialization) {
-            reportInstallSpan(span, provider)
+            val ownershipAfter = sdkSessionOwnership()
+            val hasMatchingSdkSession = synchronized(lock) {
+                ownershipBefore == ownershipAfter &&
+                    (installationSessionId == null || installationSessionId == ownershipAfter.first)
+            }
+            reportInstallSpan(span, provider, startTimestamp, hasMatchingSdkSession)
         }
 
         // Actual screen.name as set by SplunkInternalGlobalAttributeSpanProcessor is overwritten here to set it to
@@ -162,16 +191,43 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         Logger.d(TAG) { "reportEventInternal() - span sent successfully for: $name" }
     }
 
-    private fun reportInstallSpan(appStartSpan: Span, provider: SdkTracerProvider) {
+    private fun sdkSessionOwnership(): Pair<String?, Long> = synchronized(sessionManager) {
+        // Wait for active callbacks using their lock order: session manager, then startup.
+        synchronized(lock) { latestSdkSessionId to sdkSessionChangeCount }
+    }
+
+    private fun reportInstallSpan(
+        appStartSpan: Span,
+        provider: SdkTracerProvider,
+        appStartTimestamp: Long,
+        hasMatchingSdkSession: Boolean
+    ) {
         if (AgentIntegration.installEndElapsed == null) {
-            AgentIntegration.onInstallTimingComplete = { emitInstallSpan(appStartSpan, provider) }
+            AgentIntegration.onInstallTimingComplete = {
+                emitInstallSpan(appStartSpan, provider, appStartTimestamp, hasMatchingSdkSession)
+            }
             Logger.d(TAG) { "reportInstallSpan() - installEndElapsed not yet available, deferring" }
             return
         }
-        emitInstallSpan(appStartSpan, provider)
+        emitInstallSpan(appStartSpan, provider, appStartTimestamp, hasMatchingSdkSession)
     }
 
-    private fun emitInstallSpan(appStartSpan: Span, provider: SdkTracerProvider) {
+    private fun emitInstallSpan(
+        appStartSpan: Span,
+        provider: SdkTracerProvider,
+        appStartTimestamp: Long,
+        hasMatchingSdkSession: Boolean
+    ) {
+        val appStartSessionId = (appStartSpan as? ReadableSpan)?.attributes
+            ?.get(GlobalRumConstants.SESSION_ID_KEY)
+        val originalSessionId = synchronized(lock) { installationSessionId }
+
+        // Keep the SDK session check made at AppStart creation; exported IDs can be overridden.
+        if (appStartSessionId.isNullOrEmpty() || !hasMatchingSdkSession) {
+            Logger.d(TAG, "Omitting installation diagnostic outside its original session")
+            return
+        }
+
         val modules = modules.values
 
         val firstInitialization =
@@ -200,6 +256,12 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
         }
 
         val installEndTimestamp = installStartTimestamp + (installEndElapsed - installStartElapsed)
+
+        // With no installation session, omit timing that ended before AppStart began.
+        if (originalSessionId == null && installEndTimestamp < appStartTimestamp) {
+            Logger.d(TAG, "Omitting installation diagnostic that completed before AppStart")
+            return
+        }
 
         Logger.d(TAG) {
             "reportInstallSpan() startTimestamp: $installStartTimestamp, " +

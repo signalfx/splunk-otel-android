@@ -165,6 +165,144 @@ class AgentStorageTest {
         assertEquals(testId, result)
     }
 
+    @Test
+    fun `readOrCreateAppInstallationId creates and stores a value once`() {
+        val createdId = storage.readOrCreateAppInstallationId()
+
+        assertEquals(32, createdId.length)
+        assertEquals(createdId, storage.readAppInstallationId())
+        assertEquals(createdId, storage.readOrCreateAppInstallationId())
+    }
+
+    @Test
+    fun `readOrCreateAppInstallationId returns one value to concurrent callers`() {
+        val callerCount = 8
+        val executor = Executors.newFixedThreadPool(callerCount)
+        val start = CountDownLatch(1)
+
+        try {
+            val results = (1..callerCount).map {
+                executor.submit<String> {
+                    start.await()
+                    storage.readOrCreateAppInstallationId()
+                }
+            }
+
+            start.countDown()
+            val ids = results.map { it.get(5, TimeUnit.SECONDS) }
+
+            assertEquals(1, ids.toSet().size)
+            assertEquals(ids.first(), storage.readAppInstallationId())
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    // --- App version tests ---
+
+    @Test
+    fun `readOrUpdateAppPreviousVersion records the version without a previous version on first launch`() {
+        assertNull(storage.readOrUpdateAppPreviousVersion("1.0.0"))
+
+        assertEquals("1.0.0", storage.readAppVersion())
+        assertNull(storage.readAppPreviousVersion())
+    }
+
+    @Test
+    fun `readOrUpdateAppPreviousVersion keeps no previous version across launches of the first version`() {
+        storage.readOrUpdateAppPreviousVersion("1.0.0")
+
+        assertNull(storage.readOrUpdateAppPreviousVersion("1.0.0"))
+        assertNull(storage.readAppPreviousVersion())
+    }
+
+    @Test
+    fun `readOrUpdateAppPreviousVersion returns the recorded version after an upgrade`() {
+        storage.readOrUpdateAppPreviousVersion("1.0.0")
+
+        assertEquals("1.0.0", storage.readOrUpdateAppPreviousVersion("2.0.0"))
+        assertEquals("2.0.0", storage.readAppVersion())
+        assertEquals("1.0.0", storage.readAppPreviousVersion())
+    }
+
+    @Test
+    fun `readOrUpdateAppPreviousVersion keeps the previous version across launches of the same version`() {
+        storage.readOrUpdateAppPreviousVersion("1.0.0")
+        storage.readOrUpdateAppPreviousVersion("2.0.0")
+
+        assertEquals("1.0.0", storage.readOrUpdateAppPreviousVersion("2.0.0"))
+        assertEquals("2.0.0", storage.readAppVersion())
+    }
+
+    @Test
+    fun `readOrUpdateAppPreviousVersion replaces the previous version on the next upgrade`() {
+        storage.readOrUpdateAppPreviousVersion("1.0.0")
+        storage.readOrUpdateAppPreviousVersion("2.0.0")
+
+        assertEquals("2.0.0", storage.readOrUpdateAppPreviousVersion("3.0.0"))
+        assertEquals("3.0.0", storage.readAppVersion())
+    }
+
+    @Test
+    fun `readOrUpdateAppPreviousVersion records the version being downgraded from`() {
+        storage.readOrUpdateAppPreviousVersion("1.0.0")
+        storage.readOrUpdateAppPreviousVersion("3.0.0")
+
+        assertEquals("3.0.0", storage.readOrUpdateAppPreviousVersion("2.0.0"))
+        assertEquals("2.0.0", storage.readAppVersion())
+    }
+
+    @Test
+    fun `readOrUpdateAppPreviousVersion neither records nor returns a blank version`() {
+        assertNull(storage.readOrUpdateAppPreviousVersion(""))
+        assertNull(storage.readAppVersion())
+
+        storage.readOrUpdateAppPreviousVersion("1.0.0")
+
+        assertNull(storage.readOrUpdateAppPreviousVersion(" "))
+        assertEquals("1.0.0", storage.readAppVersion())
+        assertEquals("1.0.0", storage.readOrUpdateAppPreviousVersion("2.0.0"))
+    }
+
+    @Test
+    fun `app version state persists across storage instances`() {
+        storage.readOrUpdateAppPreviousVersion("1.0.0")
+        storage.readOrUpdateAppPreviousVersion("2.0.0")
+        storage.commit()
+
+        resetProcessStorage()
+        val newStorage = AgentStorage.attach(context)
+
+        assertEquals("2.0.0", newStorage.readAppVersion())
+        assertEquals("1.0.0", newStorage.readOrUpdateAppPreviousVersion("2.0.0"))
+    }
+
+    @Test
+    fun `readOrUpdateAppPreviousVersion returns one value to concurrent callers`() {
+        storage.readOrUpdateAppPreviousVersion("1.0.0")
+        val callerCount = 4
+        val executor = Executors.newFixedThreadPool(callerCount)
+        val start = CountDownLatch(1)
+
+        try {
+            val results = (1..callerCount).map {
+                executor.submit<String?> {
+                    start.await()
+                    storage.readOrUpdateAppPreviousVersion("2.0.0")
+                }
+            }
+
+            start.countDown()
+            val previousVersions = results.map { it.get(5, TimeUnit.SECONDS) }
+
+            assertEquals(List(callerCount) { "1.0.0" }, previousVersions)
+            assertEquals("2.0.0", storage.readAppVersion())
+            assertEquals("1.0.0", storage.readAppPreviousVersion())
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
     // --- Atomic endpoint config tests ---
 
     @Test
@@ -268,6 +406,17 @@ class AgentStorageTest {
         storage.writeEndpointConfig(config)
 
         assertEquals(config, storage.readEndpointConfig())
+    }
+
+    // --- Session ID history tests ---
+
+    @Test
+    fun `readSessionIds returns stored history`() {
+        val sessionIds = listOf(SessionId("first", 100), SessionId("second", 200))
+
+        storage.writeSessionIds(sessionIds)
+
+        assertEquals(sessionIds, storage.readSessionIds())
     }
 
     private fun resetProcessStorage() {

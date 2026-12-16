@@ -19,26 +19,47 @@ package com.splunk.rum.integration.agent.api.internal
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.LOG_EVENT_NAME_KEY
+import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.OfflineOtelDataProcessor
 import com.splunk.rum.agent.common.storage.AgentStorage
 import com.splunk.rum.agent.common.storage.IAgentStorage
+import com.splunk.rum.agent.common.storage.SessionId
+import com.splunk.rum.common.storage.cache.FileSimplePermanentCache
 import com.splunk.rum.common.storage.extensions.noBackupFilesDirCompat
+import com.splunk.rum.common.storage.filemanager.FileManagerFactory
+import com.splunk.rum.common.storage.preferences.Preferences
 import com.splunk.rum.integration.agent.api.AgentConfiguration
 import com.splunk.rum.integration.agent.api.EndpointConfiguration
+import com.splunk.rum.integration.agent.api.SplunkRum
+import com.splunk.rum.integration.agent.api.resource.AgentResource
+import com.splunk.rum.integration.agent.api.session.Session
 import com.splunk.rum.integration.agent.common.attributes.MutableAttributes
 import com.splunk.rum.integration.agent.internal.AgentIntegration
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import com.splunk.rum.integration.agent.internal.user.IUserManager
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.sdk.OpenTelemetrySdk
+import io.opentelemetry.sdk.trace.data.SpanData
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito.RETURNS_DEEP_STUBS
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
@@ -90,6 +111,7 @@ class SplunkRumAgentCoreTest {
     @After
     fun tearDown() {
         cleanupStorage()
+        resetSplunkRumInstance()
         SplunkRumAgentCore.isRunning = false
         AgentIntegration.modules.clear()
         when (val previous = previousContextStorageProviderValue) {
@@ -160,12 +182,278 @@ class SplunkRumAgentCoreTest {
     @Test
     fun `install uses the supplied storage instance`() {
         val suppliedStorage = mock(IAgentStorage::class.java)
-        `when`(suppliedStorage.readAppInstallationId()).thenReturn("existing-installation-id")
+        `when`(suppliedStorage.readOrCreateAppInstallationId()).thenReturn("existing-installation-id")
 
         installSplunkRumAgent(suppliedStorage)
 
-        verify(suppliedStorage).readAppInstallationId()
+        verify(suppliedStorage).readOrCreateAppInstallationId()
         verify(suppliedStorage, never()).writeAppInstallationId(org.mockito.ArgumentMatchers.anyString())
+    }
+
+    @Test
+    fun `install reads the app installation id on the storage executor`() {
+        val suppliedStorage = mock(IAgentStorage::class.java)
+        val storageExecutor = QueuedExecutor()
+
+        installSplunkRumAgent(suppliedStorage, storageExecutor)
+
+        verify(suppliedStorage, never()).readOrCreateAppInstallationId()
+
+        storageExecutor.runQueuedTasks()
+
+        verify(suppliedStorage).readOrCreateAppInstallationId()
+    }
+
+    @Test
+    fun `install records the app version without a previous version on first run`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+
+        installSplunkRumAgent()
+
+        assertEquals(CURRENT_VERSION, storage.readAppVersion())
+        assertNull(storage.readAppPreviousVersion())
+    }
+
+    @Test
+    fun `install records the previous app version after an upgrade`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(PREVIOUS_VERSION)
+        installSplunkRumAgent()
+
+        // Simulate an app restart after an upgrade.
+        SplunkRumAgentCore.isRunning = false
+        AgentIntegration.modules.clear()
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+        installSplunkRumAgent()
+
+        assertEquals(CURRENT_VERSION, storage.readAppVersion())
+        assertEquals(PREVIOUS_VERSION, storage.readAppPreviousVersion())
+    }
+
+    @Test
+    fun `install records the app version on the storage executor`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+        val suppliedStorage = mock(IAgentStorage::class.java)
+        val storageExecutor = QueuedExecutor()
+
+        installSplunkRumAgent(suppliedStorage, storageExecutor)
+
+        verify(suppliedStorage, never()).readOrUpdateAppPreviousVersion(anyString())
+
+        storageExecutor.runQueuedTasks()
+
+        verify(suppliedStorage).readOrUpdateAppPreviousVersion(CURRENT_VERSION)
+    }
+
+    @Test
+    fun `install records the app version on the storage executor when sampled out`() {
+        `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+        val suppliedStorage = mock(IAgentStorage::class.java)
+        val storageExecutor = QueuedExecutor()
+
+        installSplunkRumAgent(suppliedStorage, storageExecutor)
+
+        verify(suppliedStorage, never()).readOrUpdateAppPreviousVersion(anyString())
+
+        storageExecutor.runQueuedTasks()
+
+        verify(suppliedStorage).readOrUpdateAppPreviousVersion(CURRENT_VERSION)
+        verify(suppliedStorage, never()).readOrCreateAppInstallationId()
+    }
+
+    @Test
+    fun `app previous version does not skip a version that only ran in sampled-out launches`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(OLDER_VERSION)
+        installSplunkRumAgent()
+
+        // Simulate an upgrade whose only launch is sampled out.
+        SplunkRumAgentCore.isRunning = false
+        AgentIntegration.modules.clear()
+        `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(PREVIOUS_VERSION)
+        installSplunkRumAgent()
+        assertFalse("the second launch must be sampled out", SplunkRumAgentCore.isRunning)
+
+        // Simulate the next upgrade, whose launch is sampled in.
+        `when`(mockAgentConfig.session.samplingRate).thenReturn(1.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+        installSplunkRumAgent()
+
+        assertEquals(CURRENT_VERSION, storage.readAppVersion())
+        assertEquals(PREVIOUS_VERSION, storage.readAppPreviousVersion())
+    }
+
+    @Test
+    fun `install and startup telemetry do not wait for stored preferences`() {
+        cleanupStorage()
+        val previousSession = SessionId("previous-session", 1_000L)
+        AgentStorage.attach(application).apply {
+            writeAppInstallationId("stored-installation-id")
+            writeAppVersion(PREVIOUS_VERSION)
+            writeAnonymousUserId("stored-user-id")
+            writeSessionIds(listOf(previousSession))
+            commit()
+        }
+        resetAgentStorageSingleton()
+
+        val allowPreferencesLoad = CountDownLatch(1)
+        val preferencesLoadFinished = AtomicBoolean(false)
+        val preferencesFile = File(testStorageDir, "1/preferences/preferences.dat")
+        setAgentPreferences(
+            Preferences.create {
+                allowPreferencesLoad.await(10, TimeUnit.SECONDS)
+                preferencesLoadFinished.set(true)
+                FileSimplePermanentCache(preferencesFile, FileManagerFactory.createPlainFileManager())
+            }
+        )
+        val exportedSpans = CopyOnWriteArrayList<SpanData>()
+        val configuration = AgentConfiguration(
+            endpoint = EndpointConfiguration("test", "test-token"),
+            appName = "test-app",
+            deploymentEnvironment = "test",
+            appVersion = CURRENT_VERSION,
+            spanInterceptor = { span ->
+                exportedSpans += span
+                span
+            }
+        )
+
+        val splunkRum = SplunkRum.install(application, configuration)
+        val sessionId = splunkRum.session.state.id
+        splunkRum.openTelemetry.getTracer("test").spanBuilder("startup").startSpan().end()
+
+        assertFalse("install waited for stored preferences", preferencesLoadFinished.get())
+
+        allowPreferencesLoad.countDown()
+        (splunkRum.openTelemetry as OpenTelemetrySdk).sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS)
+
+        val span = exportedSpans.single { it.name == "startup" }
+        assertEquals(
+            "stored-installation-id",
+            span.resource.getAttribute(AttributeKey.stringKey(AgentResource.KEY_APP_INSTALLATION_ID))
+        )
+        assertEquals(CURRENT_VERSION, span.resource.getAttribute(APP_VERSION_KEY))
+        assertEquals(PREVIOUS_VERSION, span.resource.getAttribute(APP_PREVIOUS_VERSION_KEY))
+        assertEquals("stored-user-id", span.attributes.get(AttributeKey.stringKey("user.anonymous_id")))
+        assertEquals(sessionId, span.attributes.get(SESSION_ID_KEY))
+
+        val agentStorage = AgentStorage.attach(application)
+        assertEquals("stored-installation-id", agentStorage.readAppInstallationId())
+        assertEquals(CURRENT_VERSION, agentStorage.readAppVersion())
+        assertEquals(PREVIOUS_VERSION, agentStorage.readAppPreviousVersion())
+        assertEquals("stored-user-id", agentStorage.readAnonymousUserId())
+
+        val sessionManager = (splunkRum.session as Session).sessionManager
+        assertEquals(previousSession.id, sessionManager.sessionId(previousSession.validFrom))
+        assertEquals(sessionId, sessionManager.sessionId(System.currentTimeMillis()))
+    }
+
+    @Test
+    fun `first launch telemetry omits the app previous version`() {
+        cleanupStorage()
+        val exportedSpans = CopyOnWriteArrayList<SpanData>()
+        val configuration = AgentConfiguration(
+            endpoint = EndpointConfiguration("test", "test-token"),
+            appName = "test-app",
+            deploymentEnvironment = "test",
+            appVersion = CURRENT_VERSION,
+            spanInterceptor = { span ->
+                exportedSpans += span
+                span
+            }
+        )
+
+        val splunkRum = SplunkRum.install(application, configuration)
+        splunkRum.openTelemetry.getTracer("test").spanBuilder("startup").startSpan().end()
+        (splunkRum.openTelemetry as OpenTelemetrySdk).sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS)
+
+        val resource = exportedSpans.single { it.name == "startup" }.resource
+        assertEquals(CURRENT_VERSION, resource.getAttribute(APP_VERSION_KEY))
+        assertNull(resource.getAttribute(APP_PREVIOUS_VERSION_KEY))
+        assertEquals(CURRENT_VERSION, AgentStorage.attach(application).readAppVersion())
+    }
+
+    @Test
+    fun `crash reported before stored identity is read is stored with the stored ids`() {
+        cleanupStorage()
+        AgentStorage.attach(application).apply {
+            writeAppInstallationId("stored-installation-id")
+            writeAppVersion(PREVIOUS_VERSION)
+            writeAnonymousUserId("stored-user-id")
+            commit()
+        }
+        resetAgentStorageSingleton()
+
+        val allowPreferencesLoad = CountDownLatch(1)
+        val preferencesFile = File(testStorageDir, "1/preferences/preferences.dat")
+        setAgentPreferences(
+            Preferences.create {
+                allowPreferencesLoad.await(10, TimeUnit.SECONDS)
+                FileSimplePermanentCache(preferencesFile, FileManagerFactory.createPlainFileManager())
+            }
+        )
+        val configuration = AgentConfiguration(
+            endpoint = EndpointConfiguration("test", "test-token"),
+            appName = "test-app",
+            deploymentEnvironment = "test",
+            appVersion = CURRENT_VERSION
+        )
+        val openTelemetry = SplunkRum.install(application, configuration).openTelemetry as OpenTelemetrySdk
+
+        openTelemetry.sdkLoggerProvider.get("com.splunk.rum.crash")
+            .logRecordBuilder()
+            .setAttribute(LOG_EVENT_NAME_KEY, "device.crash")
+            .emit()
+        val crashFlushed = CountDownLatch(1)
+        thread {
+            openTelemetry.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS)
+            crashFlushed.countDown()
+        }
+
+        assertFalse("crash was stored before stored ids were read", crashFlushed.await(500, TimeUnit.MILLISECONDS))
+        allowPreferencesLoad.countDown()
+        assertTrue(crashFlushed.await(10, TimeUnit.SECONDS))
+
+        val crashPayloads = testStorageDir.walk()
+            .filter { it.isFile }
+            .map { String(it.readBytes(), Charsets.ISO_8859_1) }
+            .filter { it.contains("device.crash") }
+            .toList()
+        assertTrue(crashPayloads.isNotEmpty())
+        crashPayloads.forEach { payload ->
+            assertTrue(payload.contains("stored-installation-id"))
+            assertTrue(payload.contains(PREVIOUS_VERSION))
+            assertTrue(payload.contains("stored-user-id"))
+            assertFalse(payload.contains("<pending initialization>"))
+        }
+    }
+
+    @Test
+    fun `crash is stored once when the span pipeline exports before the process dies`() {
+        cleanupStorage()
+        val configuration = AgentConfiguration(
+            endpoint = EndpointConfiguration("test", "test-token"),
+            appName = "test-app",
+            deploymentEnvironment = "test"
+        )
+        val openTelemetry = SplunkRum.install(application, configuration).openTelemetry as OpenTelemetrySdk
+
+        openTelemetry.sdkLoggerProvider.get("com.splunk.rum.crash")
+            .logRecordBuilder()
+            .setAttribute(LOG_EVENT_NAME_KEY, "device.crash")
+            .emit()
+        openTelemetry.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS)
+        // A regular span proves that the span pipeline writes to storage in this test.
+        openTelemetry.getTracer("test").spanBuilder("pipeline.probe").startSpan().end()
+        // Stands in for the batch span processor's scheduled export running before the process dies.
+        openTelemetry.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS)
+
+        val payloads = testStorageDir.walk()
+            .filter { it.isFile }
+            .map { String(it.readBytes(), Charsets.ISO_8859_1) }
+            .toList()
+        assertEquals(1, payloads.count { it.contains("pipeline.probe") })
+        assertEquals("crash must be stored exactly once", 1, payloads.count { it.contains("device.crash") })
     }
 
     @Test
@@ -204,7 +492,10 @@ class SplunkRumAgentCoreTest {
         assertEquals(custom, System.getProperty(contextStorageProviderProperty))
     }
 
-    private fun installSplunkRumAgent(agentStorage: IAgentStorage = storage) {
+    private fun installSplunkRumAgent(
+        agentStorage: IAgentStorage = storage,
+        storageExecutor: Executor = Executor { it.run() }
+    ) {
         SplunkRumAgentCore.install(
             application,
             mockAgentConfig,
@@ -213,8 +504,33 @@ class SplunkRumAgentCoreTest {
             agentStorage,
             emptyList(),
             MutableAttributes(),
-            mockOfflineOtelDataProcessor
+            mockOfflineOtelDataProcessor,
+            storageExecutor
         )
+    }
+
+    private fun setAgentPreferences(preferences: Preferences) {
+        val preferencesStoreClass = Class.forName(
+            "com.splunk.rum.agent.common.storage.AgentPreferencesStore"
+        )
+        val preferencesStore = preferencesStoreClass.getField("INSTANCE").get(null)
+        val preferencesField = preferencesStoreClass.getDeclaredField("instance")
+        preferencesField.isAccessible = true
+        preferencesField.set(preferencesStore, preferences)
+    }
+
+    private class QueuedExecutor : Executor {
+        private val tasks = ArrayDeque<Runnable>()
+
+        override fun execute(command: Runnable) {
+            tasks.addLast(command)
+        }
+
+        fun runQueuedTasks() {
+            while (tasks.isNotEmpty()) {
+                tasks.removeFirst().run()
+            }
+        }
     }
 
     private fun cleanupStorage() {
@@ -223,6 +539,12 @@ class SplunkRumAgentCoreTest {
         if (testStorageDir.exists()) {
             testStorageDir.deleteRecursively()
         }
+    }
+
+    private fun resetSplunkRumInstance() {
+        val instanceField = SplunkRum::class.java.getDeclaredField("instanceInternal")
+        instanceField.isAccessible = true
+        instanceField.set(null, null)
     }
 
     private fun resetAgentStorageSingleton() {
@@ -239,5 +561,14 @@ class SplunkRumAgentCoreTest {
         val preferencesField = preferencesStoreClass.getDeclaredField("instance")
         preferencesField.isAccessible = true
         preferencesField.set(preferencesStore, null)
+    }
+
+    private companion object {
+        const val OLDER_VERSION = "0.9.0-older"
+        const val PREVIOUS_VERSION = "1.0.0-previous"
+        const val CURRENT_VERSION = "2.0.0-current"
+        val APP_VERSION_KEY: AttributeKey<String> = AttributeKey.stringKey(AgentResource.KEY_APP_VERSION)
+        val APP_PREVIOUS_VERSION_KEY: AttributeKey<String> =
+            AttributeKey.stringKey(AgentResource.KEY_APP_PREVIOUS_VERSION)
     }
 }

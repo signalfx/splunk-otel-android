@@ -33,6 +33,22 @@ interface IAgentStorage {
     fun writeAppInstallationId(value: String)
     fun readAppInstallationId(): String?
 
+    /** Returns the stored app installation ID, creating and storing one first if there is none. */
+    fun readOrCreateAppInstallationId(): String
+
+    fun writeAppVersion(value: String)
+    fun readAppVersion(): String?
+
+    fun writeAppPreviousVersion(value: String)
+    fun readAppPreviousVersion(): String?
+
+    /**
+     * Records [currentVersion] as the app version and returns the app version recorded before it, or null when there
+     * is none. The previous version changes only when [currentVersion] differs from the previously recorded version, so repeated
+     * calls with the same version return the same value. A blank [currentVersion] is not recorded and returns null.
+     */
+    fun readOrUpdateAppPreviousVersion(currentVersion: String): String?
+
     fun writeSessionId(value: String)
     fun readSessionId(): String?
     fun deleteSessionId()
@@ -86,4 +102,9 @@ interface IAgentStorage {
     fun getSessionReplayData(olderThan: Long): List<File>
 
     fun commit()
+
+    companion object {
+        const val PENDING_APP_INSTALLATION_ID = "<pending initialization>"
+        const val PENDING_APP_PREVIOUS_VERSION = "<pending initialization>"
+    }
 }

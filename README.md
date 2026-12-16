@@ -5,16 +5,16 @@
 
 ## Documentation
 
-- [Install the Splunk RUM Android Agent](https://help.splunk.com/en/splunk-observability-cloud/manage-data/available-data-sources/supported-integrations-in-splunk-observability-cloud/rum-instrumentation/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-android-applications-for-splunk-rum/splunk-rum-android-agent-version-2.0.0-and-above/install-the-splunk-rum-android-agent)
-- [Record Android Sessions](https://help.splunk.com/en/splunk-observability-cloud/monitor-end-user-experience/real-user-monitoring/replay-user-sessions/record-android-sessions)
-- [Troubleshoot Android Instrumentation](https://help.splunk.com/en/splunk-observability-cloud/manage-data/available-data-sources/supported-integrations-in-splunk-observability-cloud/rum-instrumentation/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-android-applications-for-splunk-rum/splunk-rum-android-agent-version-2.0.0-and-above/troubleshoot-android-instrumentation)
+- [Install the Splunk RUM Android Agent](https://help.splunk.com/en/splunk-observability-cloud/manage-data/instrument-front-end-applications/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-mobile-applications-for-splunk-rum/instrument-android-applications-for-splunk-rum/splunk-rum-android-agent-version-2.0.0-and-above/install-the-splunk-rum-android-agent)
+- [Record Android Sessions](https://help.splunk.com/en/splunk-observability-cloud/digital-experience-monitoring/real-user-monitoring/replay-user-sessions/record-android-sessions)
+- [Troubleshoot Android Instrumentation](https://help.splunk.com/en/splunk-observability-cloud/manage-data/instrument-front-end-applications/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-mobile-applications-for-splunk-rum/instrument-android-applications-for-splunk-rum/splunk-rum-android-agent-version-2.0.0-and-above/troubleshoot-android-instrumentation)
 
 # Overview
 
 The Splunk Android SDK provides comprehensive Real User Monitoring capabilities for Android applications.
 Built on OpenTelemetry, it features a modular architecture that allows you to include only the instrumentations and features that you need.
 
-For official documentation on the Splunk OTel Instrumentation for Android, see [Instrument Android applications for Splunk RUM](https://help.splunk.com/en/splunk-observability-cloud/manage-data/available-data-sources/supported-integrations-in-splunk-observability-cloud/rum-instrumentation/instrument-android-applications).
+For official documentation on the Splunk OTel Instrumentation for Android, see [Instrument Android applications for Splunk RUM](https://help.splunk.com/en/splunk-observability-cloud/manage-data/instrument-front-end-applications/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-mobile-applications-for-splunk-rum/instrument-android-applications-for-splunk-rum).
 
 ## Modules Overview
 
@@ -37,7 +37,7 @@ The agent is composed of several modules, each responsible for a specific type o
 
 ## Getting Started
 
-For complete setup instructions with code examples and advanced configuration options, please refer to the [official documentation](https://help.splunk.com/en/splunk-observability-cloud/manage-data/available-data-sources/supported-integrations-in-splunk-observability-cloud/rum-instrumentation/instrument-android-applications).
+For complete setup instructions with code examples and advanced configuration options, please refer to the [official documentation](https://help.splunk.com/en/splunk-observability-cloud/manage-data/instrument-front-end-applications/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-mobile-applications-for-splunk-rum/instrument-android-applications-for-splunk-rum).
 
 #### Requirements
 * Android API Level 24 is the default minimum supported version. However, API Levels 21, 22, and 23 can also be supported by enabling the forceEnableOnLowerApi to true in the AgentConfiguration
@@ -48,7 +48,7 @@ For complete setup instructions with code examples and advanced configuration op
 
 API levels 24 to 25 require core library desugaring activated
 
-See [Activate desugaring in your application](https://help.splunk.com/en/splunk-observability-cloud/manage-data/available-data-sources/supported-integrations-in-splunk-observability-cloud/rum-instrumentation/instrument-android-applications/install-the-android-rum-agent#dce84133fa87f4b1089e140d36b1fee4e__enable-desugaring)
+See [Activate desugaring in your application](https://help.splunk.com/en/splunk-observability-cloud/manage-data/instrument-front-end-applications/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-mobile-applications-for-splunk-rum/instrument-android-applications-for-splunk-rum/splunk-rum-android-agent-version-2.0.0-and-above/install-the-splunk-rum-android-agent#activate-desugaring-in-your-application-0)
 
 #### 2. Specify Java 8 Compatability
 
@@ -76,7 +76,7 @@ allprojects {
 
 Add the Splunk RUM agent library to your app module's `build.gradle` file dependencies:
 ```
-implementation("com.splunk:splunk-otel-android:2.4.0")
+implementation("com.splunk:splunk-otel-android:2.5.0")
 ```
 
 The Splunk RUM SDK does not require the OpenTelemetry Android instrumentation artifact. Remove the following dependency if you previously added it only for this SDK:
@@ -124,6 +124,15 @@ Add the following Gradle Plugins for automatic network request tracking:
 - `com.splunk.rum-okhttp3-auto-plugin`
 - `com.splunk.rum-httpurlconnection-auto-plugin`
 
+Apply them in your app module's `build.gradle.kts` file:
+```
+plugins {
+    id("com.android.application")
+    id("com.splunk.rum-okhttp3-auto-plugin") version "2.5.0"
+    id("com.splunk.rum-httpurlconnection-auto-plugin") version "2.5.0"
+}
+```
+
 ## Sample Application
 
 This repository includes a sample application ('app' module) that demonstrates most features of the Android RUM agent.
@@ -133,6 +142,37 @@ To use the sample app, configure the following properties in your global `gradle
 splunkRealm=<realm>
 splunkRumAccessToken=<a valid Splunk RUM access token for the realm>
 ```
+
+### HTTP instrumentation in the sample app
+
+The sample app can apply the OkHttp3 and HttpURLConnection auto-instrumentation plugins built from the repository
+sources: the plugins are compiled in `buildSrc` and use the agents from this repository, so nothing has to be
+published first. Without the auto-instrumentation, the OkHttp screen offers the OkHttp3 manual instrumentation and
+HttpURLConnection requests are not tracked.
+
+The auto-instrumentation from source is controlled by the `splunkHttpAutoInstrumentation` Gradle property:
+
+| Build                              | Default | Change it with                          |
+|------------------------------------|---------|-----------------------------------------|
+| CI (GitHub Actions sets `CI=true`) | On      | `-PsplunkHttpAutoInstrumentation=false` |
+| Local, including Android Studio    | Off     | `-PsplunkHttpAutoInstrumentation=true`  |
+
+It is off locally because the bytecode transformation makes incremental builds much slower. To keep it on in
+Android Studio, add `splunkHttpAutoInstrumentation=true` to your global `gradle.properties`.
+
+### Testing the published HTTP auto-instrumentation plugins
+
+To test the plugins the way a customer app applies them, with the plugins and agents from Maven Central:
+
+1. In `buildSrc/build.gradle.kts`, comment out the `kotlin { sourceSets ... }` block. Otherwise, the plugin classes
+   compiled from source are used instead of the published ones.
+2. In `app/build.gradle.kts`, uncomment the `com.splunk.rum-okhttp3-auto-plugin` and
+   `com.splunk.rum-httpurlconnection-auto-plugin` lines in the `plugins {}` block. They use the SDK version from
+   `Configurations.sdkVersionName`. To test plugins published by `./gradlew publishToMavenLocal`, append `-SNAPSHOT`.
+3. Keep the auto-instrumentation from source off. It is off locally by default; if you enabled it, pass
+   `-PsplunkHttpAutoInstrumentation=false`.
+
+If the build fails with `Could not find com.splunk:rum-okhttp3-auto-agent:null`, step 1 is missing.
 
 ## Set property for custom ContextStorageProvider (optional)
 
@@ -185,7 +225,7 @@ not required at runtime:
 ## Troubleshooting
 
 For troubleshooting issues with the Splunk OpenTelemetry instrumentation of Android, see
-[Troubleshoot Android instrumentation for Splunk Observability Cloud](https://help.splunk.com/en/splunk-observability-cloud/manage-data/available-data-sources/supported-integrations-in-splunk-observability-cloud/rum-instrumentation/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-android-applications-for-splunk-rum/splunk-rum-android-agent-version-2.0.0-and-above/troubleshoot-android-instrumentation)
+[Troubleshoot Android instrumentation for Splunk Observability Cloud](https://help.splunk.com/en/splunk-observability-cloud/manage-data/instrument-front-end-applications/instrument-mobile-and-web-applications-for-splunk-real-user-monitoring-rum/instrument-mobile-applications-for-splunk-rum/instrument-android-applications-for-splunk-rum/splunk-rum-android-agent-version-2.0.0-and-above/troubleshoot-android-instrumentation)
 in the official documentation.
 
 # License

@@ -1,6 +1,7 @@
 package plugins
 
 import Configurations
+import Dependencies
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.tasks.testing.Test
@@ -54,6 +55,11 @@ class ConfigAndroidLibrary : Plugin<Project> by local plugin {
                 enableAndroidTestCoverage = true
                 enableUnitTestCoverage = true
             }
+        }
+
+        testCoverage {
+            // AGP's default JaCoCo (0.8.11) cannot instrument Java 24+ classes, such as those in byte-buddy.
+            jacocoVersion = Dependencies.jacocoVersion
         }
     }
 }
