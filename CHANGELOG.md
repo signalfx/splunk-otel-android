@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Unreleased
 
+### Version 2.5.0 - 2026-12-15
+
 ##### Enhancements:
 * Added `ignoreURLs` configuration for OkHttp auto and manual instrumentation. Matching requests, including redirect destinations, execute without HTTP spans or SDK-injected trace headers.
 * Added the `app.previous_version` resource attribute, which identifies the `app.version` recorded immediately before the current one on the same installation. It is omitted when there is no previous version, such as after a fresh install.
@@ -19,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Slow and frozen frame counts now use total Android frame duration, including time spent in layout and other rendering stages. Counts can shift after upgrading because they previously used only draw time.
 * Reduced SDK installation time by reading the stored anonymous user ID and app installation ID in the background instead of waiting for them during `install`.
 * Fixed a single crash from potentially being reported twice.
+* Applied `spanInterceptor` to crash spans saved when the app crashes, so the interceptor's changes are included and a crash that the interceptor drops is not reported.
 * Fixed a crash (`IllegalArgumentException: No valid session for timestamp`) when Session Replay data started before every known session.
 
 ### Version 2.4.0 - 2026-10-13
