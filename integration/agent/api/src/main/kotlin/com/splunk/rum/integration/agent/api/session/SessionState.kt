@@ -17,6 +17,8 @@
 package com.splunk.rum.integration.agent.api.session
 
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
+import com.splunk.rum.integration.agent.internal.session.SessionAvailability
+import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager
 
 /**
  * Exposes immutable accessors for the current RUM session state.
@@ -25,6 +27,23 @@ class SessionState internal constructor(
     private val sessionConfiguration: SessionConfiguration,
     private val sessionManager: ISplunkSessionManager
 ) {
+    /**
+     * Current session availability. Reading this property never creates, ends, or rotates a session.
+     * In either mode, a session that reaches its maximum length can report
+     * [SessionStatus.WAITING_FOR_NEXT_SESSION] before the SDK creates its replacement. Reading [id]
+     * can create the replacement if the app is still in the foreground or background session
+     * creation is enabled.
+     *
+     * Checking a session's deadlines may wait for SDK preferences to load.
+     */
+    val status: SessionStatus
+        get() = when ((sessionManager as? SplunkSessionManager)?.peekSessionAvailability()) {
+            SessionAvailability.ACTIVE -> SessionStatus.ACTIVE
+            SessionAvailability.WAITING_FOR_FIRST_SESSION -> SessionStatus.WAITING_FOR_FIRST_SESSION
+            SessionAvailability.WAITING_FOR_NEXT_SESSION -> SessionStatus.WAITING_FOR_NEXT_SESSION
+            SessionAvailability.UNAVAILABLE, null -> SessionStatus.UNAVAILABLE
+        }
+
     /**
      * Unique identifier of the current session, or null before the first foreground session or
      * after a session expires without a replacement.

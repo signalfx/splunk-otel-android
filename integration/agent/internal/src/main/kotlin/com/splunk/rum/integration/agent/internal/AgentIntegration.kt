@@ -80,19 +80,22 @@ class AgentIntegration private constructor(@Suppress("UNUSED_PARAMETER") context
     fun createSessionManager(
         agentStorage: IAgentStorage,
         allowBackgroundSessionCreation: Boolean
-    ): ISplunkSessionManager =
-        SplunkSessionManager(agentStorage, allowBackgroundSessionCreation) { sessionId, previousSessionId, timestamp ->
-            sessionStartEmitter.onSessionCreated(
-                sessionId,
-                previousSessionId,
-                timestamp,
-                ScreenNameTracker.screenName
-            )
-            if (!allowBackgroundSessionCreation) {
-                // With false, emit session.start as soon as the foreground session is created.
-                sessionStartEmitter.emitIfPending(sessionId)
-            }
+    ): ISplunkSessionManager = SplunkSessionManager(
+        agentStorage,
+        allowBackgroundSessionCreation
+    ) { sessionId, previousSessionId, timestamp, appState ->
+        sessionStartEmitter.onSessionCreated(
+            sessionId,
+            previousSessionId,
+            timestamp,
+            ScreenNameTracker.screenName,
+            appState
+        )
+        if (!allowBackgroundSessionCreation) {
+            // With false, emit session.start as soon as the foreground session is created.
+            sessionStartEmitter.emitIfPending(sessionId)
         }
+    }
 
     internal interface Listener {
         fun onSessionManagerReady(sessionManager: ISplunkSessionManager)

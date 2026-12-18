@@ -38,7 +38,9 @@ import com.splunk.rum.integration.agent.api.EndpointConfiguration
 import com.splunk.rum.integration.agent.api.SplunkRum
 import com.splunk.rum.integration.agent.api.resource.AgentResource
 import com.splunk.rum.integration.agent.api.session.Session
+import com.splunk.rum.integration.agent.api.session.SessionConfiguration
 import com.splunk.rum.integration.agent.api.session.SessionListener
+import com.splunk.rum.integration.agent.api.session.SessionStatus
 import com.splunk.rum.integration.agent.api.spaninterceptor.MutableSpanData
 import com.splunk.rum.integration.agent.common.attributes.MutableAttributes
 import com.splunk.rum.integration.agent.internal.AgentIntegration
@@ -664,6 +666,20 @@ class SplunkRumAgentCoreTest {
         installSplunkRumAgent()
 
         assertNull(System.getProperty(contextStorageProviderProperty))
+    }
+
+    @Test
+    fun `public session status stays unavailable when sampled out`() {
+        val config = SessionConfiguration(samplingRate = 0.0)
+        `when`(mockAgentConfig.session).thenReturn(config)
+        val manager = AgentIntegration.obtainInstance(application)
+            .createSessionManager(storage, config.allowBackgroundSessionCreation)
+        val session = Session(manager, mockUserManager, config)
+
+        assertEquals(SessionStatus.UNAVAILABLE, session.state.status)
+        installSplunkRumAgent(sessionManager = manager)
+        assertEquals(SessionStatus.UNAVAILABLE, session.state.status)
+        assertNull(storage.readSessionId())
     }
 
     @Test
