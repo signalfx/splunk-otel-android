@@ -75,6 +75,14 @@ request](https://help.github.com/articles/creating-a-pull-request/).
 Before your contribution can be accepted, you will be asked to sign our
 [Splunk Contributor License Agreement (CLA)](https://raw.githubusercontent.com/splunk/cla-agreement/main/CLA.md).
 
+### Instrumented tests in CI
+
+When a module first adds instrumented tests that must run on both API 24 and 29,
+add its repository path to `REQUIRED_MODULES` in the
+[results checker](.github/scripts/check-instrumented-test-results.py).
+This lets CI fail if the module reports no results or runs no tests.
+Adding tests to a listed module needs no checker update.
+
 ## Finding contributions to work on
 
 Looking at the existing issues is a great way to find something to contribute

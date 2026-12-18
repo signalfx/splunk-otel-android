@@ -19,7 +19,6 @@ package com.splunk.rum.integration.startup
 import android.app.Application
 import android.content.Context
 import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
-import com.splunk.rum.agent.common.otel.extensions.toInstant
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
@@ -265,7 +264,7 @@ internal object StartupModuleIntegration : ModuleIntegration<StartupModuleConfig
             .setAttribute(GlobalRumConstants.COMPONENT_KEY, RumConstants.COMPONENT_APP_START)
             .setAttribute(GlobalRumConstants.SCREEN_NAME_KEY, GlobalRumConstants.DEFAULT_SCREEN_NAME)
             .setAttribute(RumConstants.APP_START_TYPE_KEY, name)
-            .end(endTimestamp.toInstant())
+            .end(endTimestamp, TimeUnit.MILLISECONDS)
 
         if (foregroundAwareMode) assignedSession?.let(startupSession::onStartReported)
 

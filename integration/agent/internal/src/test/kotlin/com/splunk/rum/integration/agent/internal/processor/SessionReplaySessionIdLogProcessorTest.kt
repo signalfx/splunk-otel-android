@@ -26,9 +26,11 @@ import io.opentelemetry.sdk.common.InstrumentationScopeInfo
 import io.opentelemetry.sdk.logs.ReadWriteLogRecord
 import io.opentelemetry.sdk.logs.data.LogRecordData
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
+import org.mockito.Mockito.verifyNoMoreInteractions
 import org.mockito.Mockito.`when`
 
 class SessionReplaySessionIdLogProcessorTest {
@@ -71,5 +73,18 @@ class SessionReplaySessionIdLogProcessorTest {
             .thenReturn(InstrumentationScopeInfo.create(GlobalRumConstants.SESSION_REPLAY_INSTRUMENTATION_SCOPE_NAME))
         `when`(record.toLogRecordData()).thenReturn(data)
         return record
+    }
+
+    @Test
+    fun `leaves a record without a validated session untouched`() {
+        val logRecord = mockLog("unvalidated-session", validatedId = null)
+        var signaledSessionId: String? = null
+        val processor = SessionReplaySessionIdLogProcessor { signaledSessionId = it }
+
+        processor.onEmit(Context.root(), logRecord)
+
+        verify(logRecord).toLogRecordData()
+        verifyNoMoreInteractions(logRecord)
+        assertNull(signaledSessionId)
     }
 }

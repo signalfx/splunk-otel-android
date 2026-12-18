@@ -218,15 +218,82 @@ class SplunkRumAgentCoreTest {
     }
 
     @Test
-    fun `install does not read the app installation id when sampled out`() {
-        `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
+    fun `install records the app version without a previous version on first run`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+
+        installSplunkRumAgent()
+
+        assertEquals(CURRENT_VERSION, storage.readAppVersion())
+        assertNull(storage.readAppPreviousVersion())
+    }
+
+    @Test
+    fun `install records the previous app version after an upgrade`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(PREVIOUS_VERSION)
+        installSplunkRumAgent()
+
+        // Simulate an app restart after an upgrade.
+        SplunkRumAgentCore.isRunning = false
+        AgentIntegration.modules.clear()
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+        installSplunkRumAgent()
+
+        assertEquals(CURRENT_VERSION, storage.readAppVersion())
+        assertEquals(PREVIOUS_VERSION, storage.readAppPreviousVersion())
+    }
+
+    @Test
+    fun `install records the app version on the storage executor`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
         val suppliedStorage = mock(IAgentStorage::class.java)
         val storageExecutor = QueuedExecutor()
 
         installSplunkRumAgent(suppliedStorage, storageExecutor)
+
+        verify(suppliedStorage, never()).readOrUpdateAppPreviousVersion(anyString())
+
         storageExecutor.runQueuedTasks()
 
+        verify(suppliedStorage).readOrUpdateAppPreviousVersion(CURRENT_VERSION)
+    }
+
+    @Test
+    fun `install records the app version on the storage executor when sampled out`() {
+        `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+        val suppliedStorage = mock(IAgentStorage::class.java)
+        val storageExecutor = QueuedExecutor()
+
+        installSplunkRumAgent(suppliedStorage, storageExecutor)
+
+        verify(suppliedStorage, never()).readOrUpdateAppPreviousVersion(anyString())
+
+        storageExecutor.runQueuedTasks()
+
+        verify(suppliedStorage).readOrUpdateAppPreviousVersion(CURRENT_VERSION)
         verify(suppliedStorage, never()).readOrCreateAppInstallationId()
+    }
+
+    @Test
+    fun `app previous version does not skip a version that only ran in sampled-out launches`() {
+        `when`(mockAgentConfig.appVersion).thenReturn(OLDER_VERSION)
+        installSplunkRumAgent()
+
+        // Simulate an upgrade whose only launch is sampled out.
+        SplunkRumAgentCore.isRunning = false
+        AgentIntegration.modules.clear()
+        `when`(mockAgentConfig.session.samplingRate).thenReturn(0.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(PREVIOUS_VERSION)
+        installSplunkRumAgent()
+        assertFalse("the second launch must be sampled out", SplunkRumAgentCore.isRunning)
+
+        // Simulate the next upgrade, whose launch is sampled in.
+        `when`(mockAgentConfig.session.samplingRate).thenReturn(1.0)
+        `when`(mockAgentConfig.appVersion).thenReturn(CURRENT_VERSION)
+        installSplunkRumAgent()
+
+        assertEquals(CURRENT_VERSION, storage.readAppVersion())
+        assertEquals(PREVIOUS_VERSION, storage.readAppPreviousVersion())
     }
 
     @Test
@@ -235,6 +302,7 @@ class SplunkRumAgentCoreTest {
         val previousSession = SessionId("previous-session", 1_000L)
         AgentStorage.attach(application).apply {
             writeAppInstallationId("stored-installation-id")
+            writeAppVersion(PREVIOUS_VERSION)
             writeAnonymousUserId("stored-user-id")
             writeSessionIds(listOf(previousSession))
             commit()
@@ -256,6 +324,7 @@ class SplunkRumAgentCoreTest {
             endpoint = EndpointConfiguration("test", "test-token"),
             appName = "test-app",
             deploymentEnvironment = "test",
+            appVersion = CURRENT_VERSION,
             spanInterceptor = { span ->
                 exportedSpans += span
                 span
@@ -276,11 +345,15 @@ class SplunkRumAgentCoreTest {
             "stored-installation-id",
             span.resource.getAttribute(AttributeKey.stringKey(AgentResource.KEY_APP_INSTALLATION_ID))
         )
+        assertEquals(CURRENT_VERSION, span.resource.getAttribute(APP_VERSION_KEY))
+        assertEquals(PREVIOUS_VERSION, span.resource.getAttribute(APP_PREVIOUS_VERSION_KEY))
         assertEquals("stored-user-id", span.attributes.get(AttributeKey.stringKey("user.anonymous_id")))
         assertEquals(sessionId, span.attributes.get(SESSION_ID_KEY))
 
         val agentStorage = AgentStorage.attach(application)
         assertEquals("stored-installation-id", agentStorage.readAppInstallationId())
+        assertEquals(CURRENT_VERSION, agentStorage.readAppVersion())
+        assertEquals(PREVIOUS_VERSION, agentStorage.readAppPreviousVersion())
         assertEquals("stored-user-id", agentStorage.readAnonymousUserId())
 
         val sessionManager = (splunkRum.session as Session).sessionManager
@@ -289,10 +362,36 @@ class SplunkRumAgentCoreTest {
     }
 
     @Test
+    fun `first launch telemetry omits the app previous version`() {
+        cleanupStorage()
+        val exportedSpans = CopyOnWriteArrayList<SpanData>()
+        val configuration = AgentConfiguration(
+            endpoint = EndpointConfiguration("test", "test-token"),
+            appName = "test-app",
+            deploymentEnvironment = "test",
+            appVersion = CURRENT_VERSION,
+            spanInterceptor = { span ->
+                exportedSpans += span
+                span
+            }
+        )
+
+        val splunkRum = SplunkRum.install(application, configuration)
+        splunkRum.openTelemetry.getTracer("test").spanBuilder("startup").startSpan().end()
+        (splunkRum.openTelemetry as OpenTelemetrySdk).sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS)
+
+        val resource = exportedSpans.single { it.name == "startup" }.resource
+        assertEquals(CURRENT_VERSION, resource.getAttribute(APP_VERSION_KEY))
+        assertNull(resource.getAttribute(APP_PREVIOUS_VERSION_KEY))
+        assertEquals(CURRENT_VERSION, AgentStorage.attach(application).readAppVersion())
+    }
+
+    @Test
     fun `crash reported before stored identity is read is stored with the stored ids`() {
         cleanupStorage()
         AgentStorage.attach(application).apply {
             writeAppInstallationId("stored-installation-id")
+            writeAppVersion(PREVIOUS_VERSION)
             writeAnonymousUserId("stored-user-id")
             commit()
         }
@@ -309,7 +408,8 @@ class SplunkRumAgentCoreTest {
         val configuration = AgentConfiguration(
             endpoint = EndpointConfiguration("test", "test-token"),
             appName = "test-app",
-            deploymentEnvironment = "test"
+            deploymentEnvironment = "test",
+            appVersion = CURRENT_VERSION
         )
         val openTelemetry = SplunkRum.install(application, configuration).openTelemetry as OpenTelemetrySdk
 
@@ -335,6 +435,7 @@ class SplunkRumAgentCoreTest {
         assertTrue(crashPayloads.isNotEmpty())
         crashPayloads.forEach { payload ->
             assertTrue(payload.contains("stored-installation-id"))
+            assertTrue(payload.contains(PREVIOUS_VERSION))
             assertTrue(payload.contains("stored-user-id"))
             assertFalse(payload.contains("<pending initialization>"))
         }
@@ -753,5 +854,14 @@ class SplunkRumAgentCoreTest {
         val preferencesField = preferencesStoreClass.getDeclaredField("instance")
         preferencesField.isAccessible = true
         preferencesField.set(preferencesStore, null)
+    }
+
+    private companion object {
+        const val OLDER_VERSION = "0.9.0-older"
+        const val PREVIOUS_VERSION = "1.0.0-previous"
+        const val CURRENT_VERSION = "2.0.0-current"
+        val APP_VERSION_KEY: AttributeKey<String> = AttributeKey.stringKey(AgentResource.KEY_APP_VERSION)
+        val APP_PREVIOUS_VERSION_KEY: AttributeKey<String> =
+            AttributeKey.stringKey(AgentResource.KEY_APP_PREVIOUS_VERSION)
     }
 }
