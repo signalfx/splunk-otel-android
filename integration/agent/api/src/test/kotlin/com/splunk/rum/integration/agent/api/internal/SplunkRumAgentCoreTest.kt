@@ -217,6 +217,18 @@ class SplunkRumAgentCoreTest {
         verify(mockSessionManager).migrateLegacySessionIds(anyMigration())
     }
 
+    @Test
+    fun `install does not migrate the legacy session history in a secondary process`() {
+        // Modules attach only in the main process, so a secondary process would delete the history before the main
+        // process lets Session Replay store the sessions of its legacy data.
+        val suppliedStorage = mock(IAgentStorage::class.java)
+
+        installSplunkRumAgent(suppliedStorage, isMainProcess = { false })
+
+        verify(mockSessionManager, never()).migrateLegacySessionIds(anyMigration())
+        verify(suppliedStorage).readOrCreateAppInstallationId()
+    }
+
     private fun anyMigration(): ((Long) -> String?) -> Boolean =
         org.mockito.ArgumentMatchers.any<((Long) -> String?) -> Boolean>() ?: { true }
 
@@ -523,7 +535,8 @@ class SplunkRumAgentCoreTest {
 
     private fun installSplunkRumAgent(
         agentStorage: IAgentStorage = storage,
-        storageExecutor: Executor = Executor { it.run() }
+        storageExecutor: Executor = Executor { it.run() },
+        isMainProcess: () -> Boolean = { true }
     ) {
         SplunkRumAgentCore.install(
             application,
@@ -534,7 +547,8 @@ class SplunkRumAgentCoreTest {
             emptyList(),
             MutableAttributes(),
             mockOfflineOtelDataProcessor,
-            storageExecutor
+            storageExecutor,
+            isMainProcess
         )
     }
 

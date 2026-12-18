@@ -29,6 +29,7 @@ import com.splunk.rum.integration.agent.api.configuration.ConfigurationManager
 import com.splunk.rum.integration.agent.api.exporter.LoggerLogRecordExporter
 import com.splunk.rum.integration.agent.api.exporter.LoggerSpanExporter
 import com.splunk.rum.integration.agent.api.resource.AgentResource
+import com.splunk.rum.integration.agent.api.subprocess.SubprocessDetector
 import com.splunk.rum.integration.agent.common.attributes.MutableAttributes
 import com.splunk.rum.integration.agent.common.module.ModuleConfiguration
 import com.splunk.rum.integration.agent.internal.AgentIntegration
@@ -70,7 +71,8 @@ internal object SplunkRumAgentCore {
         globalAttributes: MutableAttributes,
         offlineOtelDataProcessor: OfflineOtelDataProcessor,
         storageExecutor: Executor =
-            Executor { runOnBackgroundThread(name = "SplunkStorage", block = it::run) }
+            Executor { runOnBackgroundThread(name = "SplunkStorage", block = it::run) },
+        isMainProcess: () -> Boolean = { SubprocessDetector.isMainProcess(application) }
     ): OpenTelemetry {
         // Sampling.
         val shouldBeRunning = when (val samplingRate = agentConfiguration.session.samplingRate.coerceIn(0.0, 1.0)) {
@@ -117,7 +119,13 @@ internal object SplunkRumAgentCore {
         storageExecutor.execute {
             appInstallationId.set(storage.readOrCreateAppInstallationId())
             appPreviousVersion.set(StoredAppPreviousVersion(storage.readOrUpdateAppPreviousVersion(appVersion)))
-            sessionManager.migrateLegacySessionIds(agentIntegration::migrateLegacySessionIds)
+
+            // TODO: Migration (DEMRUM-7196). Remove together with ISplunkSessionManager.migrateLegacySessionIds().
+            if (isMainProcess()) {
+                sessionManager.migrateLegacySessionIds(agentIntegration::migrateLegacySessionIds)
+            } else {
+                Logger.d(TAG, "install() - Legacy session history is migrated only in the main process")
+            }
         }
         val storedIdentity = StoredIdentityAttributes(appInstallationId, appPreviousVersion, userManager)
 
