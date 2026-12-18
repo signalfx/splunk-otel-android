@@ -24,6 +24,7 @@ import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_K
 import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
 import com.splunk.rum.common.logger.Logger as InternalLogger
 import com.splunk.rum.integration.agent.internal.RumConstants
+import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.logs.Logger
 import io.opentelemetry.context.Context
 import java.util.concurrent.TimeUnit
@@ -49,9 +50,10 @@ internal class SessionStartEmitter {
         sessionId: String,
         previousSessionId: String?,
         timestamp: Long,
-        screenName: String = DEFAULT_SCREEN_NAME
+        screenName: String = DEFAULT_SCREEN_NAME,
+        appState: SessionStartAppState = SessionStartAppState.UNKNOWN
     ) {
-        val event = PendingSessionStart(sessionId, previousSessionId, timestamp, screenName)
+        val event = PendingSessionStart(sessionId, previousSessionId, timestamp, screenName, appState)
         pending.set(event)
     }
 
@@ -90,6 +92,7 @@ internal class SessionStartEmitter {
             )
             .setAttribute(SESSION_ID_KEY, event.sessionId)
             .setAttribute(SCREEN_NAME_KEY, event.screenName)
+            .setAttribute(SESSION_START_APP_STATE_KEY, event.appState.value)
             .apply { event.previousSessionId?.let { setAttribute(PREVIOUS_SESSION_ID_KEY, it) } }
             .emit()
     }
@@ -98,10 +101,19 @@ internal class SessionStartEmitter {
         val sessionId: String,
         val previousSessionId: String?,
         val timestamp: Long,
-        val screenName: String
+        val screenName: String,
+        val appState: SessionStartAppState
     )
 
     private companion object {
         const val TAG = "SessionStartEmitter"
     }
+}
+
+internal val SESSION_START_APP_STATE_KEY = AttributeKey.stringKey("session.start.app_state")
+
+internal enum class SessionStartAppState(val value: String) {
+    FOREGROUND("foreground"),
+    BACKGROUND("background"),
+    UNKNOWN("unknown")
 }

@@ -19,6 +19,8 @@ package com.splunk.rum.integration.agent.internal.processor
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.SdkAssignedSession
+import com.splunk.rum.integration.agent.internal.RumConstants
+import com.splunk.rum.integration.agent.internal.session.SESSION_START_APP_STATE_KEY
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.context.Context
@@ -37,6 +39,13 @@ class GlobalAttributeSpanProcessor(private val globalAttributes: Attributes) : S
             }
             if ((key == SESSION_ID_KEY || key == PREVIOUS_SESSION_ID_KEY) &&
                 parentContext.get(SdkAssignedSession.CONTEXT_KEY) != null
+            ) {
+                return@forEach
+            }
+            if (key.key == SESSION_START_APP_STATE_KEY.key &&
+                span.name == RumConstants.SESSION_START_EVENT_NAME &&
+                parentContext.get(SdkAssignedSession.CONTEXT_KEY) != null &&
+                span.getAttribute(SESSION_START_APP_STATE_KEY) != null
             ) {
                 return@forEach
             }

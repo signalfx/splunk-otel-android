@@ -74,10 +74,17 @@ class SessionStartConversionTest {
     }
 
     @Test
-    fun `conversion preserves captured nonnull SDK start ancestry`() = withSdk { sdk, collector ->
+    fun `conversion keeps captured app state and session ancestry`() = withSdk(
+        Attributes.of(SESSION_START_APP_STATE_KEY, "customer-value")
+    ) { sdk, collector ->
         val emitter = SessionStartEmitter()
         emitter.attach(sdk.sdkLoggerProvider.get(RUM_TRACER_NAME))
-        emitter.onSessionCreated("session-a", previousSessionId = "session-before", timestamp = 1_000L)
+        emitter.onSessionCreated(
+            "session-a",
+            previousSessionId = "session-before",
+            timestamp = 1_000L,
+            appState = SessionStartAppState.FOREGROUND
+        )
         emitter.emitIfPending("session-a")
 
         flushLogs(sdk)
@@ -85,6 +92,7 @@ class SessionStartConversionTest {
         val span = collector.spans.single()
         assertEquals("session-a", span.attributes.get(SESSION_ID_KEY))
         assertEquals("session-before", span.attributes.get(PREVIOUS_SESSION_ID_KEY))
+        assertEquals("foreground", span.attributes.get(SESSION_START_APP_STATE_KEY))
         assertStartSpan(span)
     }
 
