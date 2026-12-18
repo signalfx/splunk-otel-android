@@ -1,17 +1,47 @@
+import com.splunk.rum.httpurlconnection.auto.plugin.HttpURLInstrumentationPlugin
+import com.splunk.rum.okhttp3.auto.plugin.OkHttp3InstrumentationPlugin
 import plugins.ConfigAndroidApp
 import java.net.InetAddress
 
 plugins {
     id("com.android.application")
     id("kotlin-android")
-    // Uncomment this to test HttpURLConnection instrumentation
-    //id("com.splunk.rum-okhttp3-auto-plugin") version "2.1.4-SNAPSHOT"
-    //id("com.splunk.rum-httpurlconnection-auto-plugin") version "2.1.4-SNAPSHOT"
+    id("net.bytebuddy.byte-buddy-gradle-plugin") version Dependencies.bytebuddyVersion apply false
+    // Uncomment this to test the published HTTP auto-instrumentation plugins the way a customer app applies them.
+    // Also comment out the plugin sources in buildSrc/build.gradle.kts, see "Sample Application" in README.md.
+    //id("com.splunk.rum-okhttp3-auto-plugin") version Configurations.sdkVersionName
+    //id("com.splunk.rum-httpurlconnection-auto-plugin") version Configurations.sdkVersionName
     // Uncomment this to test mapping file plugin
-    //id("com.splunk.rum-mapping-file-plugin") version "2.1.4-SNAPSHOT"
+    //id("com.splunk.rum-mapping-file-plugin") version Configurations.sdkVersionName
 }
 
 apply<ConfigAndroidApp>()
+
+/**
+ * OkHttp3 and HttpURLConnection auto-instrumentation built from the repository sources. The plugins are compiled
+ * in buildSrc and the agents they add are substituted by the local projects, so the app uses the current code.
+ * It is on in CI and off locally, because it makes incremental builds much slower. Enable it locally with
+ * `-PsplunkHttpAutoInstrumentation=true`, disable it in CI with `-PsplunkHttpAutoInstrumentation=false`.
+ * Keep it off when testing the published plugins. See "Sample Application" in README.md.
+ */
+val httpAutoInstrumentation = findProperty("splunkHttpAutoInstrumentation")?.toString()?.toBoolean()
+    ?: (System.getenv("CI") == "true")
+
+if (httpAutoInstrumentation) {
+    apply<OkHttp3InstrumentationPlugin>()
+    apply<HttpURLInstrumentationPlugin>()
+
+    // Only the Byte Buddy classpaths: a substitution in every configuration makes Gradle resolve them all
+    // at configuration time.
+    configurations.matching { it.name.endsWith("ByteBuddyClasspath") }.configureEach {
+        resolutionStrategy.dependencySubstitution {
+            substitute(module("com.splunk:rum-okhttp3-auto-agent"))
+                .using(project(":instrumentation:buildtime:okhttp3-auto:agent"))
+            substitute(module("com.splunk:rum-httpurlconnection-auto-agent"))
+                .using(project(":instrumentation:buildtime:httpurlconnection-auto:agent"))
+        }
+    }
+}
 
 // Uncomment this to test the mapping file plugin with custom configuration
 //splunkRum {

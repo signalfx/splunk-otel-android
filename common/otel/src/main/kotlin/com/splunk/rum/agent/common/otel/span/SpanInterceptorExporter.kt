@@ -16,7 +16,7 @@
 
 package com.splunk.rum.agent.common.otel.span
 
-import com.splunk.rum.agent.common.otel.internal.withAppInstallationId
+import com.splunk.rum.agent.common.otel.internal.withStoredAppResource
 import com.splunk.rum.agent.common.storage.IAgentStorage
 import io.opentelemetry.sdk.common.CompletableResultCode
 import io.opentelemetry.sdk.trace.data.SpanData
@@ -30,7 +30,7 @@ internal class SpanInterceptorExporter(
 
     override fun export(spans: MutableCollection<SpanData>): CompletableResultCode {
         val modifiedSpans = spans.mapNotNull {
-            val span = it.withAppInstallationId(agentStorage)
+            val span = it.withStoredAppResource(agentStorage)
             if (interceptor != null) {
                 interceptor.invoke(span)
             } else {

@@ -10,7 +10,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ##### Enhancements:
 * Added `SessionConfiguration.allowBackgroundSessionCreation` (default `true`), which preserves background session creation. Set it to `false` to create sessions only after an Activity starts.
 * With `allowBackgroundSessionCreation = false`, Session Replay waits for a session selected for recording and pauses when there is no session. It can resume automatically in the next session selected for recording unless the app calls `stop()`. Recording chunks that cross a gap or a rotation between sessions are discarded. When a session reaches its maximum length while the app is in the foreground, the last recording chunk of that session, about 20 seconds at most, can be lost.
-* Added `ignoreURLs` configuration for OkHttp auto and manual instrumentation. Matching requests, including redirect destinations, execute without HTTP spans or SDK-injected trace headers.
 
 ##### Breaking changes:
 * Removed Android’s `deferredUntilForeground` setting and `enableBackgroundInstrumentationDeferredUntilForeground()` builder method. Valid telemetry can now upload in the background when an endpoint is configured. With `allowBackgroundSessionCreation = false`, signals that begin without a session are discarded. The SDK also drops spans and logs when OpenTelemetry's attribute limit (128 by default) prevents it from keeping their session assignment, and logs a warning the first time this happens. In this mode, the SDK drops spans if a span interceptor changes or removes the assigned `session.id`. Use a separate attribute for custom IDs.
@@ -19,6 +18,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * `SessionListener.onSessionChanged` now accepts a nullable new ID. With the default `allowBackgroundSessionCreation = true`, the new ID is never null, as before. With `false`, it reports `(null, A)` when A ends without a replacement, `(B, null)` when B starts after a gap, and `(B, A)` when A rotates to B. Update listeners to handle the null case. Java callers need an explicit null check, which the compiler may not require.
 * When there is no mobile session, Android WebView JavaScript receives `""` from `getNativeSessionId()` and `undefined` from `getNativeSessionMetadata()`. Both WebView getters read the current session on each call.
 * Adding `allowBackgroundSessionCreation` changes the Kotlin-generated `SessionConfiguration` constructor and `copy()` JVM signatures. Rebuild separately compiled integrations that call either method.
+
+### Version 2.5.0 - 2026-12-15
+
+##### Enhancements:
+* Added `ignoreURLs` configuration for OkHttp auto and manual instrumentation. Matching requests, including redirect destinations, execute without HTTP spans or SDK-injected trace headers.
+* Added the `app.previous_version` resource attribute, which identifies the `app.version` recorded immediately before the current one on the same installation. It is omitted when there is no previous version, such as after a fresh install.
+
+##### Breaking changes:
 * **Binary compatibility: OkHttp module configurations**: adding the optional `ignoreURLs` property changes the Kotlin-generated default-argument constructor and `copy()` signatures of `OkHttp3AutoModuleConfiguration` and `OkHttp3ManualModuleConfiguration`. Existing Kotlin and Java constructor calls remain source compatible. Previously compiled Kotlin code that uses constructor defaults, or previously compiled Kotlin or Java code that calls `copy()`, must be rebuilt against this release to avoid `NoSuchMethodError`. Java callers of `copy()` must also pass the new `ignoreURLs` argument when recompiling.
 
 ##### Fixes:
@@ -26,6 +33,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Slow and frozen frame counts now use total Android frame duration, including time spent in layout and other rendering stages. Counts can shift after upgrading because they previously used only draw time.
 * Reduced SDK installation time by reading the stored anonymous user ID and app installation ID in the background instead of waiting for them during `install`.
 * Fixed a single crash from potentially being reported twice.
+* Applied `spanInterceptor` to crash spans saved when the app crashes, so the interceptor's changes are included and a crash that the interceptor drops is not reported.
+* Fixed a crash (`IllegalArgumentException: No valid session for timestamp`) when Session Replay data started before every known session.
 
 ### Version 2.4.0 - 2026-10-13
 
