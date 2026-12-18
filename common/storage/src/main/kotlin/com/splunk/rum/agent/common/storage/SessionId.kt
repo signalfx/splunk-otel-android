@@ -18,6 +18,11 @@ package com.splunk.rum.agent.common.storage
 
 import org.json.JSONObject
 
+/**
+ * An entry of the session history that SDK 2.4.0 and older wrote, see [IAgentStorage.readLegacySessionIds].
+ *
+ * TODO: Migration (DEMRUM-7196). Remove together with [IAgentStorage.readLegacySessionIds].
+ */
 data class SessionId(val id: String, val validFrom: Long) {
     companion object {
         fun fromJSONObject(jsonObject: JSONObject): SessionId = SessionId(
@@ -26,10 +31,6 @@ data class SessionId(val id: String, val validFrom: Long) {
         )
     }
 }
-
-fun SessionId.toJsonObject(): JSONObject = JSONObject()
-    .put(ID, id)
-    .put(VALID_FROM, validFrom)
 
 private const val ID = "id"
 private const val VALID_FROM = "validFrom"

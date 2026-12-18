@@ -29,6 +29,16 @@ internal object SubprocessDetector {
         return applicationProcessName != applicationId
     }
 
+    /**
+     * Whether this is the app's main process, the one in which the app's ContentProviders run by default and so the
+     * SDK modules attach. False if the name of this process cannot be read.
+     */
+    fun isMainProcess(application: Application): Boolean = runCatching {
+        val processName = applicationProcessName
+        val mainProcessName = application.applicationInfo?.processName ?: application.packageName
+        processName.isNotEmpty() && processName == mainProcessName
+    }.getOrDefault(false)
+
     private val applicationProcessName: String
         get() = if (Build.VERSION.SDK_INT >= 28) {
             Application.getProcessName()

@@ -23,7 +23,9 @@ import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager
 import io.opentelemetry.api.OpenTelemetry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,6 +80,31 @@ class ModuleIntegrationTest {
         assertEquals(0, sessionListeners.size)
     }
 
+    @Test
+    fun `every module migrates its legacy data`() {
+        val application = RuntimeEnvironment.getApplication() as Application
+        val finishing = LegacyDataModuleIntegration(isFinishing = true)
+        val failing = LegacyDataModuleIntegration(isFinishing = false)
+        finishing.attach(application)
+        failing.attach(application)
+        val legacySessionId: (Long) -> String? = { "legacy-$it" }
+
+        val isFinished = AgentIntegration.obtainInstance(application).migrateLegacySessionIds(legacySessionId)
+
+        assertFalse("a module did not finish", isFinished)
+        assertEquals("legacy-100", finishing.migratedSessionId)
+        assertEquals("legacy-100", failing.migratedSessionId)
+    }
+
+    @Test
+    fun `migration finishes when every module finishes`() {
+        val application = RuntimeEnvironment.getApplication() as Application
+        LegacyDataModuleIntegration(isFinishing = true).attach(application)
+        DefaultModuleIntegration().attach(application)
+
+        assertTrue(AgentIntegration.obtainInstance(application).migrateLegacySessionIds { null })
+    }
+
     private class TestModuleIntegration : ModuleIntegration<TestModuleConfiguration>(TestModuleConfiguration) {
         var lastSessionId: String? = null
 
@@ -104,6 +131,22 @@ class ModuleIntegrationTest {
             openTelemetry: OpenTelemetry,
             moduleConfigurations: List<ModuleConfiguration>
         ) = Unit
+    }
+
+    private class LegacyDataModuleIntegration(private val isFinishing: Boolean) :
+        ModuleIntegration<TestModuleConfiguration>(TestModuleConfiguration) {
+        var migratedSessionId: String? = null
+
+        override fun onInstall(
+            application: Application,
+            openTelemetry: OpenTelemetry,
+            moduleConfigurations: List<ModuleConfiguration>
+        ) = Unit
+
+        override fun migrateLegacySessionIds(legacySessionId: (timestamp: Long) -> String?): Boolean {
+            migratedSessionId = legacySessionId(100)
+            return isFinishing
+        }
     }
 
     private object TestModuleConfiguration : ModuleConfiguration {

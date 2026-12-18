@@ -65,6 +65,10 @@ interface IAgentStorage {
     fun readSessionLastActivity(): Long?
     fun deleteSessionLastActivity()
 
+    fun writeSessionStart(value: Long)
+    fun readSessionStart(): Long?
+    fun deleteSessionStart()
+
     fun writeAnonymousUserId(value: String)
     fun readAnonymousUserId(): String?
     fun deleteAnonymousUserId()
@@ -92,8 +96,16 @@ interface IAgentStorage {
     fun getBufferedSessionReplayIds(): List<String>
     fun clearBufferedSessionReplayIds()
 
-    fun readSessionIds(): List<SessionId>
-    fun writeSessionIds(sessionIds: List<SessionId>)
+    /**
+     * The session history that SDK 2.4.0 and older wrote. It is no longer written, and it is deleted, see
+     * [deleteLegacySessionIds], once Session Replay data recorded by those versions stores its session itself.
+     *
+     * TODO: Migration (DEMRUM-7196). Remove, together with [SessionId] and the functions below, once upgrades from
+     * SDK 2.4.0 and older are no longer supported.
+     */
+    fun readLegacySessionIds(): List<SessionId>
+    fun hasLegacySessionIds(): Boolean
+    fun deleteLegacySessionIds()
 
     fun getSpans(olderThan: Long): List<File>
 

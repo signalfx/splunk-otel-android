@@ -75,10 +75,15 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
         SplunkSessionReplay.createInstance(runtimeState)
 
         with(SessionReplay.instance) {
+            tag = sessionManager.sessionId
             dataListeners += sessionReplayDataListener
 
             // For Splunk agents, the WebView must not be sensitive by default.
             sensitivity.setViewClassSensitivity(WebView::class.java, null)
+
+            if (moduleConfiguration.isEnabled) {
+                processStoredData()
+            }
         }
 
         isInstalled = true
@@ -93,6 +98,7 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
         super.onSessionChange(sessionId)
 
         Logger.d(TAG, "onSessionChange()")
+        SessionReplay.instance.tag = sessionId
         currentSessionId = sessionId
         timeIndex.put(1)
 
@@ -142,6 +148,14 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
         }
     }
 
+    /**
+     * Tags the stored data recorded by SDK 2.4.0 and older, which has no tag, see [SessionReplay.tagStoredData].
+     *
+     * TODO: Migration (DEMRUM-7196). Remove together with ModuleIntegration.migrateLegacySessionIds().
+     */
+    override fun migrateLegacySessionIds(legacySessionId: (timestamp: Long) -> String?): Boolean =
+        SessionReplay.instance.tagStoredData(legacySessionId)
+
     private fun setupComposeIdentification() {
         runIfComposeUiExists {
             ComposeElementIdentification.insertModifierIfNeeded(
@@ -153,13 +167,20 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
         }
     }
 
+    /**
+     * Emits the data with the session it was recorded in, see [Metadata.tag].
+     *
+     * TODO: Migration (DEMRUM-7196). Data recorded by SDK 2.4.0 and older has no tag until [migrateLegacySessionIds]
+     *  adds one, so its session comes from ISplunkSessionManager.legacySessionId(). Once such data can no longer
+     *  arrive, use only [Metadata.tag] and remove ISplunkSessionManager.legacySessionId().
+     */
     private val sessionReplayDataListener = object : DataListener {
         override fun onData(data: ByteArray, metadata: Metadata): Boolean {
             Logger.d(TAG, "onData()")
 
             val instance = SplunkOpenTelemetrySdk.instance ?: return false
 
-            val sessionId = sessionManager.sessionId(metadata.startUnixMs)
+            val sessionId = metadata.tag ?: sessionManager.legacySessionId(metadata.startUnixMs)
 
             if (sessionId == null) {
                 Logger.w(TAG, "onData() - No session found for data starting at ${metadata.startUnixMs}, dropping it")
@@ -189,6 +210,7 @@ internal object SessionReplayModuleIntegration : ModuleIntegration<SessionReplay
             sessionReplayDataBuilder.setBody(Value.of(data))
                 .setTimestamp(metadata.startUnixMs, TimeUnit.MILLISECONDS)
                 .setAllAttributes(attributes)
+                .setAttribute(GlobalRumConstants.SESSION_ID_KEY, sessionId)
                 .emit()
 
             if (!isRecordingForSessions.contains(sessionId)) {
