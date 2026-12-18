@@ -64,7 +64,7 @@ object Dependencies {
         const val navigationRuntime = "androidx.navigation:navigation-runtime:$navigationVersion"
 
         object Compose {
-            private const val UiVersion = "1.2.1" // No need to update
+            private const val UiVersion = "1.13.1" // No need to update
 
             const val ui = "androidx.compose.ui:ui:$UiVersion"
         }
