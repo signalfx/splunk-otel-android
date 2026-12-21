@@ -87,10 +87,10 @@ class SplunkSessionManager internal constructor(
     private var sessionLengthWatcher: ScheduledFuture<*>? = null
     private var isForeground = false
     private var isInstalled = false
-    private var hasHadSession = false
+    private var hasStartedOrRestoredSession = false
 
     @Volatile
-    private var hasSeenStartedActivity = false
+    private var hasObservedForegroundActivity = false
 
     /** Sessions created by this instance, in creation order. Guarded by this instance's monitor. */
     private class CreatedSession(val data: SessionIdStorageData, var replayEnd: Long? = null)
@@ -113,7 +113,7 @@ class SplunkSessionManager internal constructor(
 
     override val sessionId: String?
         @Synchronized get() = if (allowBackgroundSessionCreation) {
-            createNewSessionIfNeeded()
+            getOrCreateSessionId()
         } else {
             readCurrentSessionId()
         }
@@ -139,9 +139,9 @@ class SplunkSessionManager internal constructor(
 
     @JvmSynthetic
     @Synchronized
-    fun peekSessionAvailability(): SessionAvailability {
+    fun checkSessionStatus(): SessionAvailability {
         if (!isInstalled) return SessionAvailability.UNAVAILABLE
-        if (!hasHadSession) return SessionAvailability.WAITING_FOR_FIRST_SESSION
+        if (!hasStartedOrRestoredSession) return SessionAvailability.WAITING_FOR_FIRST_SESSION
 
         if (agentStorage.readSessionId() != null) {
             val now = clock()
@@ -168,9 +168,9 @@ class SplunkSessionManager internal constructor(
     override fun install(application: Application) {
         synchronized(this) {
             isInstalled = true
-            if (appStateObserver.hasStartedActivity) hasSeenStartedActivity = true
+            if (appStateObserver.hasStartedActivity) hasObservedForegroundActivity = true
             sessionIdAtInstall = if (allowBackgroundSessionCreation) {
-                createNewSessionIfNeeded().also { hasHadSession = true }
+                getOrCreateSessionId().also { hasStartedOrRestoredSession = true }
             } else {
                 null
             }
@@ -187,7 +187,7 @@ class SplunkSessionManager internal constructor(
     @Synchronized
     override fun reset() {
         isInstalled = false
-        hasHadSession = false
+        hasStartedOrRestoredSession = false
         if (createdSessions.isNotEmpty()) {
             agentStorage.readSessionId()?.let { closeReplayInterval(it, clock()) }
         }
@@ -282,7 +282,7 @@ class SplunkSessionManager internal constructor(
 
     /** Reuses a valid ID or creates one, including during background execution. */
     @Synchronized
-    private fun createNewSessionIfNeeded(): String {
+    private fun getOrCreateSessionId(): String {
         val savedSessionId = agentStorage.readSessionId()
         val backgroundGraceDeadline = agentStorage.readSessionValidUntilInBackground()
         val sessionLifetimeDeadline = agentStorage.readSessionValidUntil()
@@ -304,11 +304,11 @@ class SplunkSessionManager internal constructor(
         deleteSessionLastActivity()
 
         val newSessionId = SessionId.generate()
-        val appState = captureSessionStartAppState()
+        val appState = captureAppStateAtSessionCreation()
         previousSessionId = savedSessionId
         agentStorage.writeSessionId(newSessionId)
         agentStorage.writeSessionValidUntil(now + maxSessionLength)
-        hasHadSession = true
+        hasStartedOrRestoredSession = true
         onSessionCreated(newSessionId, previousSessionId, now, appState)
         createdSessions.add(CreatedSession(SessionIdStorageData(newSessionId, now)))
         persistSessionIds()
@@ -366,7 +366,7 @@ class SplunkSessionManager internal constructor(
         isForeground = true
         cancelBackgroundGraceWatcher()
         if (currentId != null) {
-            hasHadSession = true
+            hasStartedOrRestoredSession = true
             clearBackgroundGraceDeadline()
             return currentId
         }
@@ -383,11 +383,11 @@ class SplunkSessionManager internal constructor(
         if (previousId != null) closeReplayInterval(previousId, timestamp)
         clearLastSession()
         val newId = SessionId.generate()
-        val appState = captureSessionStartAppState()
+        val appState = captureAppStateAtSessionCreation()
         previousSessionId = previousId
         agentStorage.writeSessionId(newId)
         agentStorage.writeSessionValidUntil(timestamp + maxSessionLength)
-        hasHadSession = true
+        hasStartedOrRestoredSession = true
         onSessionCreated(newId, previousId, timestamp, appState)
         createdSessions.add(CreatedSession(SessionIdStorageData(newId, timestamp)))
         persistSessionIds()
@@ -397,12 +397,12 @@ class SplunkSessionManager internal constructor(
         return newId
     }
 
-    private fun captureSessionStartAppState(): SessionStartAppState {
+    private fun captureAppStateAtSessionCreation(): SessionStartAppState {
         if (appStateObserver.hasStartedActivity) {
-            hasSeenStartedActivity = true
+            hasObservedForegroundActivity = true
             return SessionStartAppState.FOREGROUND
         }
-        return if (hasSeenStartedActivity) SessionStartAppState.BACKGROUND else SessionStartAppState.UNKNOWN
+        return if (hasObservedForegroundActivity) SessionStartAppState.BACKGROUND else SessionStartAppState.UNKNOWN
     }
 
     private fun scheduleSessionLengthWatcher(sessionId: String, delay: Long) {
@@ -456,7 +456,7 @@ class SplunkSessionManager internal constructor(
         if (allowBackgroundSessionCreation) {
             clearBackgroundGraceDeadline()
             clearSessionLifetimeDeadline()
-            createNewSessionIfNeeded()
+            getOrCreateSessionId()
             return
         }
         if (isForeground) return
@@ -506,7 +506,7 @@ class SplunkSessionManager internal constructor(
         }
 
         override fun onAppForegrounded() {
-            hasSeenStartedActivity = true
+            hasObservedForegroundActivity = true
             if (allowBackgroundSessionCreation) {
                 cancelBackgroundGraceWatcher()
             } else {
