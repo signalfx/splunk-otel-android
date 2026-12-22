@@ -86,8 +86,6 @@ class SplunkSessionManager internal constructor(
     private var backgroundGraceWatcher: ScheduledFuture<*>? = null
     private var sessionLengthWatcher: ScheduledFuture<*>? = null
     private var isForeground = false
-    private var isInstalled = false
-    private var hasStartedOrRestoredSession = false
 
     @Volatile
     private var hasObservedForegroundActivity = false
@@ -137,25 +135,6 @@ class SplunkSessionManager internal constructor(
     @Synchronized
     override fun peekSessionId(): String? = agentStorage.readSessionId()
 
-    @JvmSynthetic
-    @Synchronized
-    fun checkSessionStatus(): SessionAvailability {
-        if (!isInstalled) return SessionAvailability.UNAVAILABLE
-        if (!hasStartedOrRestoredSession) return SessionAvailability.WAITING_FOR_FIRST_SESSION
-
-        if (agentStorage.readSessionId() != null) {
-            val now = clock()
-            val lengthDeadline = agentStorage.readSessionValidUntil()
-            val backgroundDeadline = agentStorage.readSessionValidUntilInBackground()
-            if (lengthDeadline != null && lengthDeadline > now &&
-                (backgroundDeadline == null || backgroundDeadline > now)
-            ) {
-                return SessionAvailability.ACTIVE
-            }
-        }
-        return SessionAvailability.WAITING_FOR_NEXT_SESSION
-    }
-
     @Synchronized
     override fun currentStartupSession(): SdkAssignedSession? = super.currentStartupSession()
 
@@ -166,15 +145,8 @@ class SplunkSessionManager internal constructor(
     internal var maxSessionLength: Long = DEFAULT_SESSION_LENGTH
 
     override fun install(application: Application) {
-        synchronized(this) {
-            isInstalled = true
-            if (appStateObserver.hasStartedActivity) hasObservedForegroundActivity = true
-            sessionIdAtInstall = if (allowBackgroundSessionCreation) {
-                getOrCreateSessionId().also { hasStartedOrRestoredSession = true }
-            } else {
-                null
-            }
-        }
+        if (appStateObserver.hasStartedActivity) hasObservedForegroundActivity = true
+        sessionIdAtInstall = if (allowBackgroundSessionCreation) getOrCreateSessionId() else null
         appStateObserver.listeners.add(AppStateObserverListener())
         appStateObserver.attach(application)
 
@@ -186,8 +158,6 @@ class SplunkSessionManager internal constructor(
 
     @Synchronized
     override fun reset() {
-        isInstalled = false
-        hasStartedOrRestoredSession = false
         if (createdSessions.isNotEmpty()) {
             agentStorage.readSessionId()?.let { closeReplayInterval(it, clock()) }
         }
@@ -308,7 +278,6 @@ class SplunkSessionManager internal constructor(
         previousSessionId = savedSessionId
         agentStorage.writeSessionId(newSessionId)
         agentStorage.writeSessionValidUntil(now + maxSessionLength)
-        hasStartedOrRestoredSession = true
         onSessionCreated(newSessionId, previousSessionId, now, appState)
         createdSessions.add(CreatedSession(SessionIdStorageData(newSessionId, now)))
         persistSessionIds()
@@ -366,7 +335,6 @@ class SplunkSessionManager internal constructor(
         isForeground = true
         cancelBackgroundGraceWatcher()
         if (currentId != null) {
-            hasStartedOrRestoredSession = true
             clearBackgroundGraceDeadline()
             return currentId
         }
@@ -387,7 +355,6 @@ class SplunkSessionManager internal constructor(
         previousSessionId = previousId
         agentStorage.writeSessionId(newId)
         agentStorage.writeSessionValidUntil(timestamp + maxSessionLength)
-        hasStartedOrRestoredSession = true
         onSessionCreated(newId, previousId, timestamp, appState)
         createdSessions.add(CreatedSession(SessionIdStorageData(newId, timestamp)))
         persistSessionIds()
@@ -543,11 +510,4 @@ class SplunkSessionManager internal constructor(
             NamedThreadFactory("SplunkSessionStorage")
         )
     }
-}
-
-enum class SessionAvailability {
-    UNAVAILABLE,
-    WAITING_FOR_FIRST_SESSION,
-    ACTIVE,
-    WAITING_FOR_NEXT_SESSION
 }

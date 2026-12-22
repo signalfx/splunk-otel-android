@@ -27,12 +27,10 @@ import org.junit.runner.RunWith
 import org.mockito.Answers.RETURNS_SELF
 import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.ArgumentMatchers.anyString
-import org.mockito.Mockito.clearInvocations
 import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
-import org.mockito.Mockito.verifyNoMoreInteractions
 import org.mockito.Mockito.`when`
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -283,10 +281,8 @@ class SplunkSessionManagerTest {
         val manager = SplunkSessionManager(storage, false, storageExecutor)
 
         manager.reset()
-        assertEquals(SessionAvailability.UNAVAILABLE, manager.checkSessionStatus())
         manager.install(RuntimeEnvironment.getApplication())
 
-        assertEquals(SessionAvailability.WAITING_FOR_FIRST_SESSION, manager.checkSessionStatus())
         assertNull(manager.sessionId)
         assertNull(manager.sessionSnapshot)
         assertNull(manager.sessionStart)
@@ -460,14 +456,9 @@ class SplunkSessionManagerTest {
         val firstId = manager.sessionId
 
         activity.pause().stop()
-        assertEquals(SessionAvailability.ACTIVE, manager.checkSessionStatus())
         state.backgroundGraceDeadline = System.currentTimeMillis() - 1
-        assertEquals(SessionAvailability.WAITING_FOR_NEXT_SESSION, manager.checkSessionStatus())
-        assertEquals(firstId, state.sessionId)
-        assertEquals(listOf(firstId to null), transitions)
         manager.handleBackgroundGraceExpiry()
 
-        assertEquals(SessionAvailability.WAITING_FOR_NEXT_SESSION, manager.checkSessionStatus())
         assertNull(manager.sessionId)
         assertNull(state.sessionId)
         storageExecutor.awaitQueuedTasks()
@@ -480,7 +471,6 @@ class SplunkSessionManagerTest {
 
         activity.start().resume()
         val secondId = manager.sessionId
-        assertEquals(SessionAvailability.ACTIVE, manager.checkSessionStatus())
         assertNotEquals(firstId, secondId)
         assertNull(manager.previousSessionId)
         storageExecutor.awaitQueuedTasks()
@@ -502,8 +492,6 @@ class SplunkSessionManagerTest {
         val firstId = requireNotNull(manager.sessionId)
         state.sessionLifetimeDeadline = System.currentTimeMillis() - 1
 
-        assertEquals(SessionAvailability.WAITING_FOR_NEXT_SESSION, manager.checkSessionStatus())
-        assertEquals(firstId, state.sessionId)
         assertEquals(listOf(SessionStartAppState.FOREGROUND), appStates)
         val secondId = requireNotNull(manager.sessionId)
         assertNotEquals(firstId, secondId)
@@ -574,41 +562,6 @@ class SplunkSessionManagerTest {
         assertNotNull(manager.sessionId)
         storageExecutor.awaitQueuedTasks()
         assertFalse(state.sessionIds.isEmpty())
-    }
-
-    @Test
-    fun `status reads leave an expired session untouched with background session creation enabled`() {
-        val (storage, state) = storageMock()
-        var now = 1_000L
-        val manager = SplunkSessionManager(storage, true, storageExecutor, clock = { now })
-        val createdIds = mutableListOf<String>()
-        manager.sessionListeners += object : SplunkSessionManager.SessionListener {
-            override fun onSessionStarted(sessionId: String, timestamp: Long) {
-                createdIds += sessionId
-            }
-        }
-        manager.install(RuntimeEnvironment.getApplication())
-        storageExecutor.awaitQueuedTasks()
-        val firstId = requireNotNull(state.sessionId)
-        assertEquals(SessionAvailability.ACTIVE, manager.checkSessionStatus())
-
-        now = requireNotNull(state.sessionLifetimeDeadline)
-        clearInvocations(storage)
-        assertEquals(SessionAvailability.WAITING_FOR_NEXT_SESSION, manager.checkSessionStatus())
-        verify(storage).readSessionId()
-        verify(storage).readSessionValidUntil()
-        verify(storage).readSessionValidUntilInBackground()
-        verifyNoMoreInteractions(storage)
-        repeat(5) {
-            assertEquals(SessionAvailability.WAITING_FOR_NEXT_SESSION, manager.checkSessionStatus())
-        }
-        assertEquals(listOf(firstId), createdIds)
-
-        val secondId = requireNotNull(manager.sessionId)
-        assertEquals(listOf(firstId, secondId), createdIds)
-        assertNotEquals(firstId, secondId)
-        assertEquals(SessionAvailability.ACTIVE, manager.checkSessionStatus())
-        storageExecutor.awaitQueuedTasks()
     }
 
     @Test
