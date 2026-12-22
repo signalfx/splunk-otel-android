@@ -20,6 +20,7 @@ import android.app.Activity
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.splunk.rum.agent.common.otel.SplunkOpenTelemetrySdk
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.LOG_EVENT_NAME_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.PREVIOUS_SESSION_ID_KEY
 import com.splunk.rum.agent.common.otel.internal.GlobalRumConstants.SESSION_ID_KEY
@@ -46,6 +47,7 @@ import com.splunk.rum.integration.agent.internal.attributes.ScreenNameTracker
 import com.splunk.rum.integration.agent.internal.session.ISplunkSessionManager
 import com.splunk.rum.integration.agent.internal.session.SplunkSessionManager
 import com.splunk.rum.integration.agent.internal.user.IUserManager
+import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.SpanBuilder
@@ -540,7 +542,11 @@ class SplunkRumAgentCoreTest {
             assertEquals(name, 0, intercepted.count { it.name == name })
             assertFalse(name, payloads.any { it.contains(name) })
         }
-        assertTrue(intercepted.all { it.attributes.get(SESSION_ID_KEY) in listOf(a.id, b.id) })
+        val unexpectedSessions = intercepted.mapNotNull { span ->
+            val id = span.attributes.get(SESSION_ID_KEY)
+            if (id == a.id || id == b.id) null else "${span.name}=$id"
+        }
+        assertEquals("Unexpected session IDs at the interceptor", emptyList<String>(), unexpectedSessions)
         assertFalse(payloads.any { it.contains("splunk.agent.internal.span.session_id") })
         assertFalse(payloads.any { it.contains("customer-id") })
     }
@@ -627,15 +633,16 @@ class SplunkRumAgentCoreTest {
             assertFalse(payload.contains("screen-at-log-flush"))
         } finally {
             ScreenNameTracker.screenName = previousScreen
-            sdk.close()
         }
     }
 
     @Test
     fun `rejecting a span does not release a pending session start`() {
         val seen = CopyOnWriteArrayList<String>()
+        val sessionStartIntercepted = CountDownLatch(1)
         `when`(mockAgentConfig.spanInterceptor).thenReturn { span ->
             seen += span.name
+            if (span.name == "session.start") sessionStartIntercepted.countDown()
             span.takeUnless { it.name == "rejected" }
         }
         val manager = AgentIntegration.obtainInstance(application)
@@ -653,6 +660,11 @@ class SplunkRumAgentCoreTest {
         assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
         assertTrue(sdk.sdkLoggerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
         assertTrue(sdk.sdkTracerProvider.forceFlush().join(10, TimeUnit.SECONDS).isSuccess)
+        // A repeated forceFlush can complete while the next batch is still pending.
+        assertTrue(
+            "session.start did not reach the interceptor: $seen",
+            sessionStartIntercepted.await(10, TimeUnit.SECONDS)
+        )
         assertEquals(listOf("rejected", "accepted", "session.start"), seen.toList())
     }
 
@@ -790,17 +802,20 @@ class SplunkRumAgentCoreTest {
         storageExecutor: Executor = Executor { it.run() },
         sessionManager: ISplunkSessionManager = mockSessionManager,
         globalAttributes: MutableAttributes = MutableAttributes()
-    ) = SplunkRumAgentCore.install(
-        application,
-        mockAgentConfig,
-        mockUserManager,
-        sessionManager,
-        agentStorage,
-        emptyList(),
-        globalAttributes,
-        mockOfflineOtelDataProcessor,
-        storageExecutor
-    )
+    ): OpenTelemetry {
+        closeTestSdk()
+        return SplunkRumAgentCore.install(
+            application,
+            mockAgentConfig,
+            mockUserManager,
+            sessionManager,
+            agentStorage,
+            emptyList(),
+            globalAttributes,
+            mockOfflineOtelDataProcessor,
+            storageExecutor
+        )
+    }
 
     private fun setAgentPreferences(preferences: Preferences) {
         val preferencesStoreClass = Class.forName(
@@ -827,11 +842,20 @@ class SplunkRumAgentCoreTest {
     }
 
     private fun cleanupStorage() {
+        closeTestSdk()
         resetAgentStorageSingleton()
 
         if (testStorageDir.exists()) {
             testStorageDir.deleteRecursively()
         }
+    }
+
+    private fun closeTestSdk() {
+        // Stop the old exporters before another test replaces the SDK used for log conversion.
+        val sdk = SplunkOpenTelemetrySdk.instance ?: return
+        val shutdown = sdk.shutdown().join(10, TimeUnit.SECONDS)
+        SplunkOpenTelemetrySdk.instance = null
+        assertTrue("Test SDK did not shut down", shutdown.isSuccess)
     }
 
     private fun resetSplunkRumInstance() {
