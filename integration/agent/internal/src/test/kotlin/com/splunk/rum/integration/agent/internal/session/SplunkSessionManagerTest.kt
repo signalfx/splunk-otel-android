@@ -170,8 +170,8 @@ class SplunkSessionManagerTest {
         `when`(logger.logRecordBuilder()).thenReturn(recordBuilder)
         val emitter = SessionStartEmitter().apply { attach(logger) }
         val executor = Executors.newSingleThreadScheduledExecutor()
-        val manager = SplunkSessionManager(storage, true, executor) { id, previousId, timestamp ->
-            emitter.onSessionCreated(id, previousId, timestamp)
+        val manager = SplunkSessionManager(storage, true, executor) { id, previousId, timestamp, appState ->
+            emitter.onSessionCreated(id, previousId, timestamp, appState = appState)
         }
         manager.sessionListeners += object : SplunkSessionManager.SessionListener {
             override fun onSessionStarted(sessionId: String, timestamp: Long) {
@@ -482,13 +482,17 @@ class SplunkSessionManagerTest {
     @Test
     fun `ID read rotates an expired foreground session before a late watcher runs`() {
         val (storage, state) = storageMock()
-        val manager = SplunkSessionManager(storage, false, storageExecutor)
+        val appStates = mutableListOf<SessionStartAppState>()
+        val manager = SplunkSessionManager(storage, false, storageExecutor) { _, _, _, appState ->
+            appStates += appState
+        }
         manager.reset()
         manager.install(RuntimeEnvironment.getApplication())
         val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
         val firstId = requireNotNull(manager.sessionId)
         state.sessionLifetimeDeadline = System.currentTimeMillis() - 1
 
+        assertEquals(listOf(SessionStartAppState.FOREGROUND), appStates)
         val secondId = requireNotNull(manager.sessionId)
         assertNotEquals(firstId, secondId)
         assertEquals(secondId, state.sessionId)
@@ -496,6 +500,7 @@ class SplunkSessionManagerTest {
 
         assertEquals(secondId, manager.sessionId)
         assertEquals(firstId, manager.previousSessionId)
+        assertEquals(listOf(SessionStartAppState.FOREGROUND, SessionStartAppState.FOREGROUND), appStates)
         storageExecutor.awaitQueuedTasks()
         assertEquals(2, state.sessionIds.size)
         activity.pause().stop().destroy()
@@ -557,6 +562,25 @@ class SplunkSessionManagerTest {
         assertNotNull(manager.sessionId)
         storageExecutor.awaitQueuedTasks()
         assertFalse(state.sessionIds.isEmpty())
+    }
+
+    @Test
+    fun `session created after an observed Activity stops reports background`() {
+        val (storage, state) = storageMock()
+        val appStates = mutableListOf<SessionStartAppState>()
+        val manager = SplunkSessionManager(storage, true, storageExecutor) { _, _, _, appState ->
+            appStates += appState
+        }
+        manager.install(RuntimeEnvironment.getApplication())
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        activity.pause().stop()
+        state.backgroundGraceDeadline = System.currentTimeMillis() - 1
+        manager.sessionId
+
+        assertEquals(listOf(SessionStartAppState.UNKNOWN, SessionStartAppState.BACKGROUND), appStates)
+        manager.reset()
+        activity.destroy()
+        storageExecutor.awaitQueuedTasks()
     }
 
     @Test

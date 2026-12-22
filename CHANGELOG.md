@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ##### Enhancements:
 * Added `SessionConfiguration.allowBackgroundSessionCreation` (default `true`), which preserves background session creation. Set it to `false` to create sessions only after an Activity starts.
+* Added `session.start.app_state` to `session.start` events. It records whether an Activity was started when the session was created, with `unknown` when the SDK has yet to observe a started Activity.
 * With `allowBackgroundSessionCreation = false`, Session Replay waits for a session selected for recording and pauses when there is no session. It can resume automatically in the next session selected for recording unless the app calls `stop()`. Recording chunks that cross a gap or a rotation between sessions are discarded. When a session reaches its maximum length while the app is in the foreground, the last recording chunk of that session, about 20 seconds at most, can be lost.
 
 ##### Breaking changes:

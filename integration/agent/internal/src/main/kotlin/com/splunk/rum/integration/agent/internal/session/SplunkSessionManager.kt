@@ -79,13 +79,16 @@ class SplunkSessionManager internal constructor(
     private val storageExecutor: ExecutorService = newStorageExecutor(),
     private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor(),
     private val clock: () -> Long = System::currentTimeMillis,
-    private val onSessionCreated: (String, String?, Long) -> Unit = { _, _, _ -> }
+    private val onSessionCreated: (String, String?, Long, SessionStartAppState) -> Unit = { _, _, _, _ -> }
 ) : ISplunkSessionManager {
     private val appStateObserver = AppStateObserver
 
     private var backgroundGraceWatcher: ScheduledFuture<*>? = null
     private var sessionLengthWatcher: ScheduledFuture<*>? = null
     private var isForeground = false
+
+    @Volatile
+    private var hasObservedForegroundActivity = false
 
     /** Sessions created by this instance, in creation order. Guarded by this instance's monitor. */
     private class CreatedSession(val data: SessionIdStorageData, var replayEnd: Long? = null)
@@ -108,7 +111,7 @@ class SplunkSessionManager internal constructor(
 
     override val sessionId: String?
         @Synchronized get() = if (allowBackgroundSessionCreation) {
-            createNewSessionIfNeeded()
+            getOrCreateSessionId()
         } else {
             readCurrentSessionId()
         }
@@ -142,7 +145,8 @@ class SplunkSessionManager internal constructor(
     internal var maxSessionLength: Long = DEFAULT_SESSION_LENGTH
 
     override fun install(application: Application) {
-        sessionIdAtInstall = if (allowBackgroundSessionCreation) createNewSessionIfNeeded() else null
+        if (appStateObserver.hasStartedActivity) hasObservedForegroundActivity = true
+        sessionIdAtInstall = if (allowBackgroundSessionCreation) getOrCreateSessionId() else null
         appStateObserver.listeners.add(AppStateObserverListener())
         appStateObserver.attach(application)
 
@@ -248,7 +252,7 @@ class SplunkSessionManager internal constructor(
 
     /** Reuses a valid ID or creates one, including during background execution. */
     @Synchronized
-    private fun createNewSessionIfNeeded(): String {
+    private fun getOrCreateSessionId(): String {
         val savedSessionId = agentStorage.readSessionId()
         val backgroundGraceDeadline = agentStorage.readSessionValidUntilInBackground()
         val sessionLifetimeDeadline = agentStorage.readSessionValidUntil()
@@ -270,10 +274,11 @@ class SplunkSessionManager internal constructor(
         deleteSessionLastActivity()
 
         val newSessionId = SessionId.generate()
+        val appState = captureAppStateAtSessionCreation()
         previousSessionId = savedSessionId
         agentStorage.writeSessionId(newSessionId)
         agentStorage.writeSessionValidUntil(now + maxSessionLength)
-        onSessionCreated(newSessionId, previousSessionId, now)
+        onSessionCreated(newSessionId, previousSessionId, now, appState)
         createdSessions.add(CreatedSession(SessionIdStorageData(newSessionId, now)))
         persistSessionIds()
         val session = SdkAssignedSession(newSessionId, savedSessionId)
@@ -346,16 +351,25 @@ class SplunkSessionManager internal constructor(
         if (previousId != null) closeReplayInterval(previousId, timestamp)
         clearLastSession()
         val newId = SessionId.generate()
+        val appState = captureAppStateAtSessionCreation()
         previousSessionId = previousId
         agentStorage.writeSessionId(newId)
         agentStorage.writeSessionValidUntil(timestamp + maxSessionLength)
-        onSessionCreated(newId, previousId, timestamp)
+        onSessionCreated(newId, previousId, timestamp, appState)
         createdSessions.add(CreatedSession(SessionIdStorageData(newId, timestamp)))
         persistSessionIds()
         scheduleSessionLengthWatcher(newId, maxSessionLength)
         val session = SdkAssignedSession(newId, previousId)
         sessionListeners.forEachFast { it.onSessionStarted(session, timestamp) }
         return newId
+    }
+
+    private fun captureAppStateAtSessionCreation(): SessionStartAppState {
+        if (appStateObserver.hasStartedActivity) {
+            hasObservedForegroundActivity = true
+            return SessionStartAppState.FOREGROUND
+        }
+        return if (hasObservedForegroundActivity) SessionStartAppState.BACKGROUND else SessionStartAppState.UNKNOWN
     }
 
     private fun scheduleSessionLengthWatcher(sessionId: String, delay: Long) {
@@ -409,7 +423,7 @@ class SplunkSessionManager internal constructor(
         if (allowBackgroundSessionCreation) {
             clearBackgroundGraceDeadline()
             clearSessionLifetimeDeadline()
-            createNewSessionIfNeeded()
+            getOrCreateSessionId()
             return
         }
         if (isForeground) return
@@ -459,6 +473,7 @@ class SplunkSessionManager internal constructor(
         }
 
         override fun onAppForegrounded() {
+            hasObservedForegroundActivity = true
             if (allowBackgroundSessionCreation) {
                 cancelBackgroundGraceWatcher()
             } else {

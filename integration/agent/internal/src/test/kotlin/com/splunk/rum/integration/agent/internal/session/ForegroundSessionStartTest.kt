@@ -63,6 +63,7 @@ class ForegroundSessionStartTest {
         verify(builder, never()).emit()
 
         val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        verify(builder).setAttribute(SESSION_START_APP_STATE_KEY, "foreground")
         verify(builder, times(1)).emit()
         activity.pause().stop().destroy()
     }
@@ -83,7 +84,36 @@ class ForegroundSessionStartTest {
         manager.install(application)
         verify(builder, never()).emit()
 
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
         integration.emitSessionStartIfPending()
+        verify(builder).setAttribute(SESSION_START_APP_STATE_KEY, "unknown")
         verify(builder, times(1)).emit()
+        activity.pause().stop().destroy()
+        manager.reset()
+    }
+
+    @Test
+    fun `late install with an observed started Activity captures foreground even when emission is delayed`() {
+        val application = RuntimeEnvironment.getApplication()
+        AppStateObserver.attach(application)
+        val activity = Robolectric.buildActivity(Activity::class.java).create().start().resume()
+        val builder = mock(LogRecordBuilder::class.java, RETURNS_SELF)
+        val logger = mock(Logger::class.java)
+        `when`(logger.logRecordBuilder()).thenReturn(builder)
+        val integration = AgentIntegration.obtainInstance(application)
+        integration.sessionStartEmitter.attach(logger)
+        val storage = mock(IAgentStorage::class.java)
+        `when`(storage.readSessionIds()).thenReturn(emptyList())
+        val manager = integration.createSessionManager(storage, allowBackgroundSessionCreation = true)
+
+        manager.install(application)
+        activity.pause().stop()
+        verify(builder, never()).emit()
+
+        integration.emitSessionStartIfPending()
+        verify(builder).setAttribute(SESSION_START_APP_STATE_KEY, "foreground")
+        verify(builder, times(1)).emit()
+        activity.destroy()
+        manager.reset()
     }
 }
