@@ -9,7 +9,7 @@ object Dependencies {
     private const val gradleVersion = "8.6.0"
     private const val kotlinVersion = "1.8.0"
     private const val ktlintVersion = "1.7.1"
-    const val bytebuddyVersion = "1.18.17"
+    const val bytebuddyVersion = "1.18.18-jdk5"
     const val jacocoVersion = "0.8.15"
 
     const val gradle = "com.android.tools.build:gradle:$gradleVersion"
